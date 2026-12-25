@@ -797,6 +797,10 @@ type OIDCConfig struct {
 // connection fails. Sources merge in order (DERPMap, URLs, Paths, then the
 // embedded server); a region replaces an earlier one with the same ID.
 type DERPConfig struct {
+	// Quota limits explicitly selected nodes on the embedded DERP server.
+	// Disabled by default. See the fork's relay quota guide before enabling.
+	Quota RelayQuotaConfig `koanf:"quota"`
+
 	// Server is the embedded DERP server, a relay and STUN server run by
 	// headscale itself. See
 	// [Enable embedded DERP](https://headscale.net/stable/ref/derp/#enable-embedded-derp).
@@ -820,6 +824,36 @@ type DERPConfig struct {
 	// DERPMap is a DERP map set from Go, by an embedder or a test; it
 	// cannot be set from a file.
 	DERPMap *tailcfg.DERPMap `json:"-" koanf:"-"`
+}
+
+// RelayQuotaConfig is a persistent allowance on embedded DERP payloads.
+type RelayQuotaConfig struct {
+	// Enabled enforces the quota. Requires the verified embedded DERP server
+	// as the only region: derp.urls and derp.paths must both be empty.
+	Enabled bool `koanf:"enabled"`
+
+	// DatabasePath is the quota ledger, relative to the config file. Persist
+	// this file and its SQLite WAL alongside the primary database.
+	DatabasePath string `example:"\"/srv/headscale/relay-quota.sqlite\"" koanf:"database_path" nix:"external"`
+
+	// LimitBytes is each selected node's lifetime send plus receive payload
+	// allowance. 209715200 is 200 MiB. Only an explicit admin reset renews it.
+	LimitBytes int64 `example:"1048576" koanf:"limit_bytes"`
+
+	// Action is expire-node (expires the whole node, including direct access)
+	// or deny-relay (drops relayed payloads, preserving existing direct paths).
+	Action string `example:"\"deny-relay\"" koanf:"action"`
+
+	// NodeIDs explicitly selects stable Headscale node IDs, as quoted strings.
+	// Key rotation never resets an ID's usage. At least one ID or tag is needed.
+	NodeIDs []string `example:"[\"42\"]" koanf:"node_ids"`
+
+	// Tags selects nodes by authorized tag, not client-requested tags.
+	Tags []string `example:"[\"tag:relay-metered\"]" koanf:"tags"`
+
+	// ExemptNodeIDs excludes IDs even when selected above. Use this for
+	// infrastructure and admin devices; an exemption never deletes usage.
+	ExemptNodeIDs []string `example:"[\"1\"]" koanf:"exempt_node_ids"`
 }
 
 // DERPServerConfig is the embedded DERP server.

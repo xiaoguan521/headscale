@@ -147,6 +147,37 @@ credentials:
 # [DERP](https://headscale.net/stable/ref/derp/).
 derp:
 
+  # Limits explicitly selected nodes on the embedded DERP server. Disabled by
+  # default. See the fork's relay quota guide before enabling.
+  quota:
+
+    # Enforces the quota. Requires the verified embedded DERP server as the only
+    # region: derp.urls and derp.paths must both be empty.
+    enabled: false
+
+    # The quota ledger, relative to the config file. Persist this file and its
+    # SQLite WAL alongside the primary database.
+    database_path: /var/lib/headscale/relay-quota.sqlite
+
+    # Each selected node's lifetime send plus receive payload allowance.
+    # 209715200 is 200 MiB. Only an explicit admin reset renews it.
+    limit_bytes: 209715200
+
+    # Expire-node (expires the whole node, including direct access) or
+    # deny-relay (drops relayed payloads, preserving existing direct paths).
+    action: expire-node
+
+    # Explicitly selects stable Headscale node IDs, as quoted strings. Key
+    # rotation never resets an ID's usage. At least one ID or tag is needed.
+    node_ids: []
+
+    # Selects nodes by authorized tag, not client-requested tags.
+    tags: []
+
+    # Excludes IDs even when selected above. Use this for infrastructure and
+    # admin devices; an exemption never deletes usage.
+    exempt_node_ids: []
+
   # The embedded DERP server, a relay and STUN server run by headscale itself.
   # See [Enable embedded
   # DERP](https://headscale.net/stable/ref/derp/#enable-embedded-derp).

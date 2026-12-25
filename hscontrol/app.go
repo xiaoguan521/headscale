@@ -17,6 +17,7 @@ import (
 
 	"github.com/juanfont/headscale/hscontrol/config"
 	"github.com/juanfont/headscale/hscontrol/db"
+	"github.com/juanfont/headscale/hscontrol/derp/quota"
 	derpServer "github.com/juanfont/headscale/hscontrol/derp/server"
 	"github.com/juanfont/headscale/hscontrol/dns"
 	"github.com/juanfont/headscale/hscontrol/mapper"
@@ -70,6 +71,7 @@ const (
 
 // Headscale represents the base app of the service.
 type Headscale struct {
+	relayQuota      *quota.Manager
 	cfg             *types.Config
 	state           *state.State
 	noisePrivateKey *key.MachinePrivate
@@ -190,6 +192,7 @@ func NewHeadscale(ctx context.Context, cfg *types.Config) (_ *Headscale, err err
 	defer func() {
 		if err != nil {
 			app.closeOIDC()
+			app.closeRelayQuota()
 
 			_ = s.Close()
 		}
@@ -277,6 +280,13 @@ func NewHeadscale(ctx context.Context, cfg *types.Config) (_ *Headscale, err err
 		return nil, err
 	}
 
+	if cfg.DERP.Quota.Enabled {
+		app.relayQuota, err = app.newRelayQuota(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	if cfg.DERP.Server.Enabled {
 		derpServerKey, err := readOrCreatePrivateKey(
 			cfg.AbsPath(cfg.DERP.Server.PrivateKeyPath),
@@ -303,6 +313,9 @@ func NewHeadscale(ctx context.Context, cfg *types.Config) (_ *Headscale, err err
 		}
 
 		app.DERPServer = embeddedDERPServer
+		if app.relayQuota != nil {
+			app.DERPServer.SetPacketGate(app.relayQuota.Allow)
+		}
 	}
 
 	return &app, nil

@@ -36,6 +36,11 @@ func Default() types.Config {
 		},
 		Credentials: types.CredentialsConfig{RevokedRetention: 168 * time.Hour},
 		DERP: types.DERPConfig{
+			Quota: types.RelayQuotaConfig{
+				DatabasePath: "/var/lib/headscale/relay-quota.sqlite",
+				LimitBytes:   200 * 1024 * 1024,
+				Action:       "expire-node",
+			},
 			Server: types.DERPServerConfig{
 				VerifyClients:  true,
 				AddRegionToMap: true,

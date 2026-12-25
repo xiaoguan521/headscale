@@ -266,6 +266,72 @@ in
     };
   };
   derp = {
+    quota = {
+      enabled = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = ''
+          Enforces the quota. Requires the verified embedded DERP server as the only region: derp.urls and derp.paths must both be empty.
+        '';
+        example = true;
+      };
+      database_path = lib.mkOption {
+        type = t.stateFile;
+        default = "/var/lib/headscale/relay-quota.sqlite";
+        description = ''
+          The quota ledger, relative to the config file. Persist this file and its SQLite WAL alongside the primary database.
+
+          On NixOS, paths must be absolute and outside the Nix store.
+        '';
+        example = "/srv/headscale/relay-quota.sqlite";
+      };
+      limit_bytes = lib.mkOption {
+        type = lib.types.int;
+        default = 209715200;
+        description = ''
+          Each selected node's lifetime send plus receive payload allowance. 209715200 is 200 MiB. Only an explicit admin reset renews it.
+        '';
+        example = 1048576;
+      };
+      action = lib.mkOption {
+        type = lib.types.str;
+        default = "expire-node";
+        description = ''
+          Expire-node (expires the whole node, including direct access) or deny-relay (drops relayed payloads, preserving existing direct paths).
+        '';
+        example = "deny-relay";
+      };
+      node_ids = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        description = ''
+          Explicitly selects stable Headscale node IDs, as quoted strings. Key rotation never resets an ID's usage. At least one ID or tag is needed.
+        '';
+        example = [
+          "42"
+        ];
+      };
+      tags = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        description = ''
+          Selects nodes by authorized tag, not client-requested tags.
+        '';
+        example = [
+          "tag:relay-metered"
+        ];
+      };
+      exempt_node_ids = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        description = ''
+          Excludes IDs even when selected above. Use this for infrastructure and admin devices; an exemption never deletes usage.
+        '';
+        example = [
+          "1"
+        ];
+      };
+    };
     server = {
       enabled = lib.mkOption {
         type = lib.types.bool;

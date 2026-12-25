@@ -640,6 +640,8 @@ func validateLog(c *types.Config, v *configValidator) {
 // validateDERP records ConfigErrors when the embedded DERP server is
 // enabled without the addresses or paths it needs.
 func validateDERP(c *types.Config, v *configValidator) {
+	validateRelayQuota(c, v)
+
 	server := c.DERP.Server
 	if !server.Enabled {
 		return
@@ -737,6 +739,73 @@ func validateDERP(c *types.Config, v *configValidator) {
 			},
 			Hint: "list at least one DERP map file (.yaml, .yml, .json or .hujson) in derp.paths, or set add_region_to_map: true",
 		})
+	}
+}
+
+func validateRelayQuota(c *types.Config, v *configValidator) {
+	q := c.DERP.Quota
+	if !q.Enabled {
+		return
+	}
+
+	add := func(reason string) {
+		v.Add(&types.ConfigError{
+			Reason: reason,
+			Hint:   "see docs/ref/relay-quota.md; disable derp.quota.enabled to keep existing behavior",
+		})
+	}
+	if !c.DERP.Server.Enabled || !c.DERP.Server.VerifyClients ||
+		!c.DERP.Server.AddRegionToMap {
+		add(
+			"derp.quota requires the embedded server, verify_clients and add_region_to_map",
+		)
+	}
+
+	if len(c.DERP.URLs) != 0 || len(c.DERP.Paths) != 0 || c.DERP.DERPMap != nil {
+		add(
+			"derp.quota requires derp.urls: [] and derp.paths: [] with no injected DERP map",
+		)
+	}
+
+	if q.LimitBytes <= 0 {
+		add("derp.quota.limit_bytes must be positive")
+	}
+
+	if q.Action != "expire-node" && q.Action != "deny-relay" {
+		add("derp.quota.action must be expire-node or deny-relay")
+	}
+
+	if len(q.NodeIDs)+len(q.Tags) == 0 {
+		add(
+			"derp.quota requires explicit node_ids or tags; it never meters all nodes implicitly",
+		)
+	}
+
+	for _, id := range append(slices.Clone(q.NodeIDs), q.ExemptNodeIDs...) {
+		n, err := types.ParseNodeID(id)
+		if err != nil || n == 0 {
+			add("derp.quota node IDs must be positive decimal strings")
+		}
+	}
+
+	for _, tag := range q.Tags {
+		if !strings.HasPrefix(tag, "tag:") || len(tag) <= len("tag:") {
+			add("derp.quota.tags must contain tag: names")
+		}
+	}
+
+	if q.DatabasePath == "" {
+		add("derp.quota.database_path is required")
+		return
+	}
+
+	for _, path := range []string{c.Database.Sqlite.Path, c.Noise.PrivateKeyPath, c.DERP.Server.PrivateKeyPath} {
+		if path != "" &&
+			filepath.Clean(c.AbsPath(path)) == filepath.Clean(c.AbsPath(q.DatabasePath)) {
+			add(
+				"derp.quota.database_path must differ from the primary database and private key files",
+			)
+		}
 	}
 }
 
@@ -1149,7 +1218,8 @@ func Warnings(c *types.Config) []string {
 
 	warnings = append(
 		warnings,
-		dns.ExtraRecordWarnings("dns.extra_records", c.DNSConfig.ExtraRecords)...)
+		dns.ExtraRecordWarnings("dns.extra_records", c.DNSConfig.ExtraRecords)...,
+	)
 
 	return append(warnings, c.DNSConfig.NameserverWarnings()...)
 }

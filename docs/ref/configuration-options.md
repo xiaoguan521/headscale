@@ -804,6 +804,14 @@ The DERP map: the relay servers clients use when they cannot connect directly, f
 
     ```yaml
     derp:
+      quota:
+        enabled: false
+        database_path: /var/lib/headscale/relay-quota.sqlite
+        limit_bytes: 209715200
+        action: expire-node
+        node_ids: []
+        tags: []
+        exempt_node_ids: []
       server:
         enabled: false
         region_id: 0
@@ -819,6 +827,229 @@ The DERP map: the relay servers clients use when they cannot connect directly, f
         - https://controlplane.tailscale.com/derpmap/default
       paths: []
       refresh_interval: 3h
+    ```
+
+### `derp.quota` { #derp.quota data-toc-label="quota" }
+
+Limits explicitly selected nodes on the embedded DERP server. Disabled by default. See the fork's relay quota guide before enabling.
+
+??? example "All `derp.quota` keys and defaults"
+
+    ```yaml
+    derp:
+      quota:
+        enabled: false
+        database_path: /var/lib/headscale/relay-quota.sqlite
+        limit_bytes: 209715200
+        action: expire-node
+        node_ids: []
+        tags: []
+        exempt_node_ids: []
+    ```
+
+#### `derp.quota.enabled` { #derp.quota.enabled data-toc-label="enabled" }
+
+- **Type:** [boolean](#type-boolean)
+- **Default:** `false`
+- **Env:** `HEADSCALE_DERP_QUOTA_ENABLED`
+
+Enforces the quota. Requires the verified embedded DERP server as the only region: derp.urls and derp.paths must both be empty.
+
+=== "YAML"
+
+    ```yaml
+    derp:
+      quota:
+        enabled: true
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_DERP_QUOTA_ENABLED=true
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.derp.quota.enabled = true;
+    ```
+
+#### `derp.quota.database_path` { #derp.quota.database_path data-toc-label="database_path" }
+
+- **Type:** [string](#type-string)
+- **Default:** `/var/lib/headscale/relay-quota.sqlite`
+- **Env:** `HEADSCALE_DERP_QUOTA_DATABASE_PATH`
+
+The quota ledger, relative to the config file. Persist this file and its SQLite WAL alongside the primary database.
+
+=== "YAML"
+
+    ```yaml
+    derp:
+      quota:
+        database_path: /srv/headscale/relay-quota.sqlite
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_DERP_QUOTA_DATABASE_PATH=/srv/headscale/relay-quota.sqlite
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.derp.quota.database_path = "/srv/headscale/relay-quota.sqlite";
+    ```
+
+#### `derp.quota.limit_bytes` { #derp.quota.limit_bytes data-toc-label="limit_bytes" }
+
+- **Type:** [integer](#type-integer)
+- **Default:** `209715200`
+- **Env:** `HEADSCALE_DERP_QUOTA_LIMIT_BYTES`
+
+Each selected node's lifetime send plus receive payload allowance. 209715200 is 200 MiB. Only an explicit admin reset renews it.
+
+=== "YAML"
+
+    ```yaml
+    derp:
+      quota:
+        limit_bytes: 1048576
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_DERP_QUOTA_LIMIT_BYTES=1048576
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.derp.quota.limit_bytes = 1048576;
+    ```
+
+#### `derp.quota.action` { #derp.quota.action data-toc-label="action" }
+
+- **Type:** [string](#type-string)
+- **Default:** `expire-node`
+- **Env:** `HEADSCALE_DERP_QUOTA_ACTION`
+
+Expire-node (expires the whole node, including direct access) or deny-relay (drops relayed payloads, preserving existing direct paths).
+
+=== "YAML"
+
+    ```yaml
+    derp:
+      quota:
+        action: deny-relay
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_DERP_QUOTA_ACTION=deny-relay
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.derp.quota.action = "deny-relay";
+    ```
+
+#### `derp.quota.node_ids` { #derp.quota.node_ids data-toc-label="node_ids" }
+
+- **Type:** [list of strings](#type-list)
+- **Default:** `[]`
+- **Env:** `HEADSCALE_DERP_QUOTA_NODE_IDS` ([space-separated or JSON array](#env))
+
+Explicitly selects stable Headscale node IDs, as quoted strings. Key rotation never resets an ID's usage. At least one ID or tag is needed.
+
+=== "YAML"
+
+    ```yaml
+    derp:
+      quota:
+        node_ids:
+          - "42"
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_DERP_QUOTA_NODE_IDS='["42"]'
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.derp.quota.node_ids = [
+      "42"
+    ];
+    ```
+
+#### `derp.quota.tags` { #derp.quota.tags data-toc-label="tags" }
+
+- **Type:** [list of strings](#type-list)
+- **Default:** `[]`
+- **Env:** `HEADSCALE_DERP_QUOTA_TAGS` ([space-separated or JSON array](#env))
+
+Selects nodes by authorized tag, not client-requested tags.
+
+=== "YAML"
+
+    ```yaml
+    derp:
+      quota:
+        tags:
+          - tag:relay-metered
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_DERP_QUOTA_TAGS='["tag:relay-metered"]'
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.derp.quota.tags = [
+      "tag:relay-metered"
+    ];
+    ```
+
+#### `derp.quota.exempt_node_ids` { #derp.quota.exempt_node_ids data-toc-label="exempt_node_ids" }
+
+- **Type:** [list of strings](#type-list)
+- **Default:** `[]`
+- **Env:** `HEADSCALE_DERP_QUOTA_EXEMPT_NODE_IDS` ([space-separated or JSON array](#env))
+
+Excludes IDs even when selected above. Use this for infrastructure and admin devices; an exemption never deletes usage.
+
+=== "YAML"
+
+    ```yaml
+    derp:
+      quota:
+        exempt_node_ids:
+          - "1"
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_DERP_QUOTA_EXEMPT_NODE_IDS='["1"]'
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.derp.quota.exempt_node_ids = [
+      "1"
+    ];
     ```
 
 ### `derp.server` { #derp.server data-toc-label="server" }

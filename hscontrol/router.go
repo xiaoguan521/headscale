@@ -182,6 +182,7 @@ func (h *Headscale) apiHandlers() (http.Handler, http.Handler, http.Handler) {
 		})
 
 		h.headscaleAPI = apiv0.Handler(apiv0.Backend{
+			RelayQuota:    h.relayQuota,
 			State:         h.state,
 			Change:        h.Change,
 			Cfg:           h.cfg,
