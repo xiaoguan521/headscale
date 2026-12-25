@@ -21,9 +21,8 @@ import (
 )
 
 const (
-	DefaultLimitBytes int64 = 200 * 1024 * 1024
-	DenyRelay               = "deny-relay"
-	ExpireNode              = "expire-node"
+	DenyRelay  = "deny-relay"
+	ExpireNode = "expire-node"
 )
 
 var (

@@ -807,7 +807,7 @@ The DERP map: the relay servers clients use when they cannot connect directly, f
       quota:
         enabled: false
         database_path: /var/lib/headscale/relay-quota.sqlite
-        limit_bytes: 209715200
+        limit_bytes: 0
         action: expire-node
         node_ids: []
         tags: []
@@ -840,7 +840,7 @@ Limits explicitly selected nodes on the embedded DERP server. Disabled by defaul
       quota:
         enabled: false
         database_path: /var/lib/headscale/relay-quota.sqlite
-        limit_bytes: 209715200
+        limit_bytes: 0
         action: expire-node
         node_ids: []
         tags: []
@@ -906,10 +906,10 @@ The quota ledger, relative to the config file. Persist this file and its SQLite 
 #### `derp.quota.limit_bytes` { #derp.quota.limit_bytes data-toc-label="limit_bytes" }
 
 - **Type:** [integer](#type-integer)
-- **Default:** `209715200`
+- **Default:** `0`
 - **Env:** `HEADSCALE_DERP_QUOTA_LIMIT_BYTES`
 
-Each selected node's lifetime send plus receive payload allowance. 209715200 is 200 MiB. Only an explicit admin reset renews it.
+Each selected node's lifetime send plus receive payload allowance in bytes. When enabled, explicitly set a positive value in the config file or HEADSCALE_DERP_QUOTA_LIMIT_BYTES; there is no built-in allowance. Only an explicit admin reset renews recorded usage.
 
 === "YAML"
 

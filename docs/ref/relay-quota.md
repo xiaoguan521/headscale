@@ -2,8 +2,11 @@
 
 This fork adds an optional persistent allowance to the embedded DERP server.
 The feature is disabled by default. It changes no existing deployment until
-`derp.quota.enabled` is set. The default allowance is **200 MiB (209715200 bytes)**
-per explicitly selected node, combining sent and received relay payloads.
+`derp.quota.enabled` is set. There is no built-in allowance: set a positive byte
+count through `derp.quota.limit_bytes` or `HEADSCALE_DERP_QUOTA_LIMIT_BYTES` in the
+server environment. The allowance combines sent and received relay payloads for
+each explicitly selected node. Enabling quotas without a positive allowance is
+refused instead of using a fallback value or silently granting unlimited relay.
 Restart Headscale after changing quota settings; these settings are not hot-reloaded.
 
 The default action, `expire-node`, expires the entire node and publishes that
@@ -16,7 +19,8 @@ can also prevent discovery over DERP, so new direct paths are not guaranteed.
 
 Keep the control-plane URL, TLS, DNS and database configuration of your test
 deployment. Add this section, substituting real IDs. Do not replace a production
-configuration with this fragment.
+configuration with this fragment. The 200 MiB (209715200 bytes) value below is an
+example chosen in the server configuration, not a limit compiled into Headscale.
 
 ```yaml
 derp:
@@ -35,12 +39,43 @@ derp:
   quota:
     enabled: true
     database_path: /var/lib/headscale/relay-quota.sqlite
-    limit_bytes: 209715200
+    limit_bytes: 209715200 # Example: 200 MiB; choose your own positive byte count.
     action: expire-node
     node_ids: ["42"]
     tags: ["tag:relay-metered"]
     exempt_node_ids: ["1"]
 ```
+
+### Docker Compose environment
+
+Alternatively, add the environment variable to the existing Headscale service
+in the server's Compose file. Headscale gives the environment variable priority
+over the configuration file:
+
+```yaml
+services:
+  headscale:
+    environment:
+      HEADSCALE_DERP_QUOTA_LIMIT_BYTES: "209715200"
+```
+
+Or load it from a server-side `.env` file with an explicit `env_file` entry:
+
+```yaml
+services:
+  headscale:
+    env_file:
+      - .env
+```
+
+```dotenv
+HEADSCALE_DERP_QUOTA_LIMIT_BYTES=209715200
+```
+
+Apply changes with `docker compose up -d --force-recreate headscale`. Changing
+the allowance requires a server restart or container recreation, not a rebuild
+of the binary or image. Existing usage and blocking are retained; granting a
+new epoch still requires an explicit administrator reset.
 
 `server_url` must use HTTPS and the embedded DERP must be reachable. Persist the
 whole `/var/lib/headscale` directory in Docker Compose, including the quota

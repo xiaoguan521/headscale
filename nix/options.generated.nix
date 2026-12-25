@@ -287,9 +287,9 @@ in
       };
       limit_bytes = lib.mkOption {
         type = lib.types.int;
-        default = 209715200;
+        default = 0;
         description = ''
-          Each selected node's lifetime send plus receive payload allowance. 209715200 is 200 MiB. Only an explicit admin reset renews it.
+          Each selected node's lifetime send plus receive payload allowance in bytes. When enabled, explicitly set a positive value in the config file or HEADSCALE_DERP_QUOTA_LIMIT_BYTES; there is no built-in allowance. Only an explicit admin reset renews recorded usage.
         '';
         example = 1048576;
       };

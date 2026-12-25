@@ -159,9 +159,11 @@ derp:
     # SQLite WAL alongside the primary database.
     database_path: /var/lib/headscale/relay-quota.sqlite
 
-    # Each selected node's lifetime send plus receive payload allowance.
-    # 209715200 is 200 MiB. Only an explicit admin reset renews it.
-    limit_bytes: 209715200
+    # Each selected node's lifetime send plus receive payload allowance in
+    # bytes. When enabled, explicitly set a positive value in the config file or
+    # HEADSCALE_DERP_QUOTA_LIMIT_BYTES; there is no built-in allowance. Only an
+    # explicit admin reset renews recorded usage.
+    limit_bytes: 0
 
     # Expire-node (expires the whole node, including direct access) or
     # deny-relay (drops relayed payloads, preserving existing direct paths).

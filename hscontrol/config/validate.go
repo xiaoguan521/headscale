@@ -768,7 +768,10 @@ func validateRelayQuota(c *types.Config, v *configValidator) {
 	}
 
 	if q.LimitBytes <= 0 {
-		add("derp.quota.limit_bytes must be positive")
+		v.Add(&types.ConfigError{
+			Reason: "derp.quota.limit_bytes must be explicitly set to a positive byte count when derp.quota.enabled is true",
+			Hint:   "set derp.quota.limit_bytes in the configuration file or HEADSCALE_DERP_QUOTA_LIMIT_BYTES in the server environment",
+		})
 	}
 
 	if q.Action != "expire-node" && q.Action != "deny-relay" {

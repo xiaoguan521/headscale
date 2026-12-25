@@ -128,7 +128,7 @@ var configFieldDocs = map[string]string{
 	"RelayQuotaConfig.DatabasePath":         "The quota ledger, relative to the config file. Persist this file and its SQLite WAL alongside the primary database.",
 	"RelayQuotaConfig.Enabled":              "Enforces the quota. Requires the verified embedded DERP server as the only region: derp.urls and derp.paths must both be empty.",
 	"RelayQuotaConfig.ExemptNodeIDs":        "Excludes IDs even when selected above. Use this for infrastructure and admin devices; an exemption never deletes usage.",
-	"RelayQuotaConfig.LimitBytes":           "Each selected node's lifetime send plus receive payload allowance. 209715200 is 200 MiB. Only an explicit admin reset renews it.",
+	"RelayQuotaConfig.LimitBytes":           "Each selected node's lifetime send plus receive payload allowance in bytes. When enabled, explicitly set a positive value in the config file or HEADSCALE_DERP_QUOTA_LIMIT_BYTES; there is no built-in allowance. Only an explicit admin reset renews recorded usage.",
 	"RelayQuotaConfig.NodeIDs":              "Explicitly selects stable Headscale node IDs, as quoted strings. Key rotation never resets an ID's usage. At least one ID or tag is needed.",
 	"RelayQuotaConfig.Tags":                 "Selects nodes by authorized tag, not client-requested tags.",
 	"RouteConfig.HA":                        "Health probing of HA subnet routers. When two or more nodes advertise the same route, headscale pings each over Noise and moves the route away from one that does not answer in time. See [High availability](https://headscale.net/stable/ref/routes/#high-availability).",
