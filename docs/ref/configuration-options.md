@@ -853,7 +853,7 @@ Limits explicitly selected nodes on the embedded DERP server. Disabled by defaul
 - **Default:** `false`
 - **Env:** `HEADSCALE_DERP_QUOTA_ENABLED`
 
-Enforces the quota. Requires the verified embedded DERP server as the only region: derp.urls and derp.paths must both be empty.
+Enforces the quota. Requires the verified embedded DERP server as the only region: [`derp.urls`](#derp.urls) and [`derp.paths`](#derp.paths) must both be empty.
 
 === "YAML"
 

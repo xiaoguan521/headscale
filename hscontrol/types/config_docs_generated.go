@@ -126,7 +126,7 @@ var configFieldDocs = map[string]string{
 	"PrefixesConfig.V6":                     "The IPv6 range, e.g. `fd7a:115c:a1e0::/48`. An empty prefix disables IPv6 address allocation. Use a prefix inside `fd7a:115c:a1e0::/48`. A range outside it is unsupported and headscale will refuse to start.",
 	"RelayQuotaConfig.Action":               "Expire-node (expires the whole node, including direct access) or deny-relay (drops relayed payloads, preserving existing direct paths).",
 	"RelayQuotaConfig.DatabasePath":         "The quota ledger, relative to the config file. Persist this file and its SQLite WAL alongside the primary database.",
-	"RelayQuotaConfig.Enabled":              "Enforces the quota. Requires the verified embedded DERP server as the only region: derp.urls and derp.paths must both be empty.",
+	"RelayQuotaConfig.Enabled":              "Enforces the quota. Requires the verified embedded DERP server as the only region: `derp.urls` and `derp.paths` must both be empty.",
 	"RelayQuotaConfig.ExemptNodeIDs":        "Excludes IDs even when selected above. Use this for infrastructure and admin devices; an exemption never deletes usage.",
 	"RelayQuotaConfig.LimitBytes":           "Each selected node's lifetime send plus receive payload allowance in bytes. When enabled, explicitly set a positive value in the config file or HEADSCALE_DERP_QUOTA_LIMIT_BYTES; there is no built-in allowance. Only an explicit admin reset renews recorded usage.",
 	"RelayQuotaConfig.NodeIDs":              "Explicitly selects stable Headscale node IDs, as quoted strings. Key rotation never resets an ID's usage. At least one ID or tag is needed.",

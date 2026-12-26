@@ -271,7 +271,7 @@ in
         type = lib.types.bool;
         default = false;
         description = ''
-          Enforces the quota. Requires the verified embedded DERP server as the only region: derp.urls and derp.paths must both be empty.
+          Enforces the quota. Requires the verified embedded DERP server as the only region: `derp.urls` and `derp.paths` must both be empty.
         '';
         example = true;
       };
