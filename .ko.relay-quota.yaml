@@ -1,0 +1,11 @@
+defaultBaseImage: gcr.io/distroless/base-debian13
+builds:
+  - id: headscale
+    main: ./cmd/headscale
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+      - -buildvcs=true
+    ldflags:
+      - -s -w

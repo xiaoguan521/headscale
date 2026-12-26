@@ -15,6 +15,33 @@ Choose `deny-relay` instead to keep the node authorized and drop only relayed
 payloads; existing direct paths continue to work. An exhausted relay allowance
 can also prevent discovery over DERP, so new direct paths are not guaranteed.
 
+## Build the container with GitHub Actions
+
+The `Build Headscale DERP container` workflow builds this fork's Headscale with
+its embedded DERP and quota guard. It runs on pushes to `codex/relay-quota` and
+supports manual runs on that branch. It does not use `Dockerfile.derper`, which
+builds the original standalone Tailscale relay for integration tests.
+
+The workflow tests configuration and DERP forwarding, builds `linux/amd64` and
+`linux/arm64` with the repository's pinned Go version, and publishes an immutable
+`sha-<commit>` image to `ghcr.io/xiaoguan521/headscale-derp`. A container smoke test
+checks the source commit, rejects missing/zero allowances, and starts the server
+with an environment-provided allowance. Only then does `relay-quota` advance.
+
+The Actions run also uploads `headscale-derp-linux-images`, containing a separate
+Docker-loadable archive for each architecture, `SHA256SUMS`, and image/source
+metadata. Select the archive for the destination server:
+
+```sh
+docker load -i headscale-derp-linux-amd64.tar.gz
+```
+
+The archive tags the loaded image as
+`ghcr.io/xiaoguan521/headscale-derp:relay-quota`. Use this image in the existing
+Compose service and keep the existing configuration and data mounts. For
+registry pulls, authenticate if the GHCR package is private. No server is
+automatically deployed by this workflow.
+
 ## Enable in a test deployment
 
 Keep the control-plane URL, TLS, DNS and database configuration of your test

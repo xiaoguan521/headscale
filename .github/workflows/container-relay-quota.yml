@@ -1,0 +1,108 @@
+name: Build Headscale DERP container
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - codex/relay-quota
+    paths:
+      - "**/*.go"
+      - "go.mod"
+      - "go.sum"
+      - ".ko.relay-quota.yaml"
+      - ".github/workflows/container-relay-quota.yml"
+      - ".github/workflows/actions.lock"
+      - ".github/scripts/headscale-container-*.sh"
+
+concurrency:
+  group: headscale-relay-container-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  container:
+    if: github.repository == 'xiaoguan521/headscale' && github.ref == 'refs/heads/codex/relay-quota'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    env:
+      CGO_ENABLED: "0"
+      GOTOOLCHAIN: local
+      KO_CONFIG_PATH: .ko.relay-quota.yaml
+    steps:
+      - name: Checkout the quota branch
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Go version pinned by the repository
+        uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Test quota configuration and real DERP forwarding
+        run: |
+          go test -timeout=10m ./hscontrol/derp/... ./third_party/derpserver ./hscontrol/config
+          go test -timeout=5m ./hscontrol -run '^TestRelayQuota'
+
+      - name: Install pinned container tools
+        run: |
+          go install github.com/google/ko@v0.19.2
+          go install github.com/google/go-containerregistry/cmd/crane@v0.22.2-0.20261202162352-859c4c5e3ab3
+
+      - name: Set image repository and reproducible timestamp
+        run: |
+          owner=$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+          printf 'KO_DOCKER_REPO=ghcr.io/%s/headscale-derp\n' "$owner" >> "$GITHUB_ENV"
+          printf 'SOURCE_DATE_EPOCH=%s\n' "$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push both Linux architectures
+        id: build
+        run: |
+          reference=$(ko build --bare \
+            --platform=linux/amd64,linux/arm64 \
+            --tags="sha-${GITHUB_SHA}" \
+            --image-label="org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --image-label="org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --image-annotation="org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            ./cmd/headscale)
+          case "$reference" in
+            "$KO_DOCKER_REPO"@sha256:*) ;;
+            *) printf 'Unexpected image reference: %s\n' "$reference" >&2; exit 1 ;;
+          esac
+          printf 'reference=%s\n' "$reference" >> "$GITHUB_OUTPUT"
+
+      - name: Smoke-test the actual container and mandatory runtime allowance
+        env:
+          IMAGE_REFERENCE: ${{ steps.build.outputs.reference }}
+        run: bash .github/scripts/headscale-container-smoke.sh
+
+      - name: Promote the verified image and export offline Docker archives
+        env:
+          IMAGE_REFERENCE: ${{ steps.build.outputs.reference }}
+        run: bash .github/scripts/headscale-container-export.sh
+
+      - name: Upload offline images and metadata
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: headscale-derp-linux-images
+          path: ${{ runner.temp }}/headscale-container-artifacts/
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
