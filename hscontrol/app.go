@@ -287,7 +287,8 @@ func NewHeadscale(ctx context.Context, cfg *types.Config) (_ *Headscale, err err
 		}
 	}
 
-	if err := app.initDERPServer(noisePrivateKey); err != nil {
+	err = app.initDERPServer(noisePrivateKey)
+	if err != nil {
 		return nil, err
 	}
 
