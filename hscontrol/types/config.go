@@ -829,7 +829,7 @@ type DERPConfig struct {
 // RelayQuotaConfig is a persistent allowance on embedded DERP payloads.
 type RelayQuotaConfig struct {
 	// Enabled enforces the quota. Requires the verified embedded DERP server
-	// as the only region: derp.urls and derp.paths must both be empty.
+	// as the only region: `derp.urls` and `derp.paths` must both be empty.
 	Enabled bool `koanf:"enabled"`
 
 	// DatabasePath is the quota ledger, relative to the config file. Persist

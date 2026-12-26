@@ -49,9 +49,41 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Verify generated configuration and Go formatting
+        run: |
+          go generate ./hscontrol/types/
+          gofmt -w hscontrol/app.go hscontrol/types/config.go hscontrol/types/config_fields_test.go
+          python3 - <<'PY'
+          import json
+          import pathlib
+          import subprocess
+
+          paths = [
+              "hscontrol/types/config_docs_generated.go",
+              "nix/options.generated.nix",
+              "docs/ref/configuration-options.md",
+              "docs/ref/config-example.yaml",
+              "hscontrol/app.go",
+              "hscontrol/types/config.go",
+              "hscontrol/types/config_fields_test.go",
+          ]
+          changed = subprocess.check_output(
+              ["git", "diff", "--name-only", "--", *paths], text=True
+          ).splitlines()
+          for path in changed:
+              content = pathlib.Path(path).read_text()
+              chunks = [content[i:i + 3000] for i in range(0, len(content), 3000)]
+              for index, chunk in enumerate(chunks):
+                  print("HEADSCALE_GENERATED " + json.dumps({
+                      "path": path, "index": index, "total": len(chunks), "content": chunk
+                  }, ensure_ascii=True))
+          if changed:
+              raise SystemExit("Generated files or Go formatting need to be committed.")
+          PY
+
       - name: Test quota configuration and real DERP forwarding
         run: |
-          go test -timeout=10m ./hscontrol/derp/... ./third_party/derpserver ./hscontrol/config
+          go test -timeout=10m ./hscontrol/derp/... ./third_party/derpserver ./hscontrol/config ./hscontrol/types/...
           go test -timeout=5m ./hscontrol -run '^TestRelayQuota'
 
       - name: Install pinned container tools

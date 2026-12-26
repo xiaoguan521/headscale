@@ -287,38 +287,49 @@ func NewHeadscale(ctx context.Context, cfg *types.Config) (_ *Headscale, err err
 		}
 	}
 
-	if cfg.DERP.Server.Enabled {
-		derpServerKey, err := readOrCreatePrivateKey(
-			cfg.AbsPath(cfg.DERP.Server.PrivateKeyPath),
-		)
-		if err != nil {
-			return nil, fmt.Errorf("reading or creating DERP server private key: %w", err)
-		}
-
-		if derpServerKey.Equal(*noisePrivateKey) {
-			return nil, config.ErrSameKey
-		}
-
-		if cfg.DERP.Server.VerifyClients {
-			registerDERPVerify(app.handleVerifyRequest)
-		}
-
-		embeddedDERPServer, err := derpServer.NewDERPServer(
-			cfg.ServerURL,
-			key.NodePrivate(*derpServerKey),
-			&cfg.DERP,
-		)
-		if err != nil {
-			return nil, err
-		}
-
-		app.DERPServer = embeddedDERPServer
-		if app.relayQuota != nil {
-			app.DERPServer.SetPacketGate(app.relayQuota.Allow)
-		}
+	if err := app.initDERPServer(noisePrivateKey); err != nil {
+		return nil, err
 	}
 
 	return &app, nil
+}
+
+func (h *Headscale) initDERPServer(noisePrivateKey *key.MachinePrivate) error {
+	cfg := h.cfg
+	if !cfg.DERP.Server.Enabled {
+		return nil
+	}
+
+	derpServerKey, err := readOrCreatePrivateKey(
+		cfg.AbsPath(cfg.DERP.Server.PrivateKeyPath),
+	)
+	if err != nil {
+		return fmt.Errorf("reading or creating DERP server private key: %w", err)
+	}
+
+	if derpServerKey.Equal(*noisePrivateKey) {
+		return config.ErrSameKey
+	}
+
+	if cfg.DERP.Server.VerifyClients {
+		registerDERPVerify(h.handleVerifyRequest)
+	}
+
+	embeddedDERPServer, err := derpServer.NewDERPServer(
+		cfg.ServerURL,
+		key.NodePrivate(*derpServerKey),
+		&cfg.DERP,
+	)
+	if err != nil {
+		return err
+	}
+
+	h.DERPServer = embeddedDERPServer
+	if h.relayQuota != nil {
+		h.DERPServer.SetPacketGate(h.relayQuota.Allow)
+	}
+
+	return nil
 }
 
 func readOrCreatePrivateKey(path string) (*key.MachinePrivate, error) {
