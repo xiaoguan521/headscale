@@ -1237,13 +1237,16 @@ func TestReadsTakeTheirContext(t *testing.T) {
 
 	pending, _ := pendingRegistration(t, b, "pending")
 
+	b.RelayQuota = apiRelayQuota(t, b, node.ID().Uint64())
+
 	ids := map[string]string{
-		Prefix + "/users/{id}":         strconv.FormatUint(uint64(alice.ID), 10),
-		Prefix + "/nodes/{id}":         node.ID().String(),
-		Prefix + "/auth-keys/{id}":     strconv.FormatUint(k.ID, 10),
-		Prefix + "/api-keys/{id}":      strconv.FormatUint(apiKey.ID, 10),
-		Prefix + "/oauth-clients/{id}": client.ClientID,
-		Prefix + "/auth-requests/{id}": string(pending),
+		Prefix + "/nodes/{id}/relay-quota": node.ID().String(),
+		Prefix + "/users/{id}":             strconv.FormatUint(uint64(alice.ID), 10),
+		Prefix + "/nodes/{id}":             node.ID().String(),
+		Prefix + "/auth-keys/{id}":         strconv.FormatUint(k.ID, 10),
+		Prefix + "/api-keys/{id}":          strconv.FormatUint(apiKey.ID, 10),
+		Prefix + "/oauth-clients/{id}":     client.ClientID,
+		Prefix + "/auth-requests/{id}":     string(pending),
 	}
 
 	// The tokens hold all, not all:read: the walk reads GET /config too.

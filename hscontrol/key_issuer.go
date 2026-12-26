@@ -1,0 +1,193 @@
+package hscontrol
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/juanfont/headscale/hscontrol/keyissuer"
+	"github.com/juanfont/headscale/hscontrol/types"
+)
+
+var (
+	errKeyIssuerEmptyTelegramToken = errors.New("resolved key_issuer.telegram.bot_token is empty")
+	errKeyIssuerEmptyWebhookToken  = errors.New("resolved key_issuer.webhook.token is empty")
+)
+
+type stateKeyIssuerBackend struct {
+	h *Headscale
+}
+
+func (b stateKeyIssuerBackend) CreateOneTimeKey(
+	_ context.Context,
+	user string,
+	tags []string,
+	ephemeral bool,
+	expiration time.Time,
+) (keyissuer.CreatedKey, error) {
+	var (
+		userID   *types.UserID
+		userName string
+	)
+
+	trimmedUser := strings.TrimSpace(user)
+	if trimmedUser != "" {
+		u, err := b.resolveUser(trimmedUser)
+		if err != nil {
+			return keyissuer.CreatedKey{}, err
+		}
+
+		uid := types.UserID(u.ID)
+		userID = &uid
+		userName = u.Username()
+	}
+
+	pak, err := b.h.state.CreatePreAuthKey(
+		userID,
+		false, // strictly one-time: never reusable
+		ephemeral,
+		&expiration,
+		tags,
+	)
+	if err != nil {
+		return keyissuer.CreatedKey{}, err
+	}
+
+	exp := expiration
+	if pak.Expiration != nil {
+		exp = *pak.Expiration
+	}
+
+	if userName == "" && pak.User != nil {
+		userName = pak.User.Username()
+	}
+
+	return keyissuer.CreatedKey{
+		ID:         pak.ID,
+		Key:        pak.Key,
+		Expiration: exp,
+		Ephemeral:  pak.Ephemeral,
+		User:       userName,
+		Tags:       pak.Tags,
+	}, nil
+}
+
+func (b stateKeyIssuerBackend) resolveUser(spec string) (*types.User, error) {
+	if id, err := strconv.ParseUint(spec, 10, 64); err == nil && id > 0 {
+		if u, err := b.h.state.GetUserByID(types.UserID(id)); err == nil && u != nil {
+			return u, nil
+		}
+	}
+
+	u, err := b.h.state.GetUserByName(spec)
+	if err != nil {
+		return nil, fmt.Errorf("looking up key_issuer.user %q: %w", spec, err)
+	}
+
+	return u, nil
+}
+
+func (h *Headscale) initKeyIssuer() error {
+	cfg := h.cfg.KeyIssuer
+	if !cfg.Enabled {
+		return nil
+	}
+
+	svc, err := keyissuer.NewService(stateKeyIssuerBackend{h: h}, keyissuer.Options{
+		ServerURL:  h.cfg.ServerURL,
+		User:       cfg.User,
+		Tags:       cfg.Tags,
+		Ephemeral:  cfg.Ephemeral,
+		DefaultTTL: cfg.TTL,
+		MaxTTL:     cfg.MaxTTL,
+		DailyLimit: cfg.DailyLimit,
+		Cooldown:   cfg.Cooldown,
+	})
+	if err != nil {
+		return fmt.Errorf("init key issuer service: %w", err)
+	}
+
+	if cfg.Webhook.Enabled {
+		webhookToken, err := types.ResolveSecret(
+			"key_issuer.webhook.token",
+			string(cfg.Webhook.Token),
+		)
+		if err != nil {
+			return err
+		}
+
+		webhookToken = strings.TrimSpace(webhookToken)
+		if webhookToken == "" {
+			return errKeyIssuerEmptyWebhookToken
+		}
+
+		h.keyIssuerWebhook = keyissuer.NewWebhookHandler(svc, keyissuer.WebhookConfig{
+			Token:             webhookToken,
+			AllowedRequesters: cfg.Webhook.AllowedRequesters,
+		})
+	}
+
+	if cfg.Telegram.Enabled {
+		botToken, err := types.ResolveSecret(
+			"key_issuer.telegram.bot_token",
+			string(cfg.Telegram.BotToken),
+		)
+		if err != nil {
+			return err
+		}
+
+		botToken = strings.TrimSpace(botToken)
+		if botToken == "" {
+			return errKeyIssuerEmptyTelegramToken
+		}
+
+		allowedUsers := parseInt64IDs(cfg.Telegram.AllowedUserIDs)
+		allowedChats := parseInt64IDs(cfg.Telegram.AllowedChatIDs)
+
+		h.keyIssuerTelegram = keyissuer.NewTelegramBot(svc, keyissuer.TelegramConfig{
+			BotToken:       botToken,
+			AllowedUserIDs: allowedUsers,
+			AllowedChatIDs: allowedChats,
+			PollTimeout:    cfg.Telegram.PollTimeout,
+		})
+	}
+
+	h.keyIssuer = svc
+
+	return nil
+}
+
+func (h *Headscale) startKeyIssuer(ctx context.Context) func() {
+	if h.keyIssuerTelegram == nil {
+		return func() {}
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		h.keyIssuerTelegram.Run(ctx)
+	}()
+
+	return sync.OnceFunc(func() {
+		cancel()
+		<-done
+	})
+}
+
+func parseInt64IDs(in []string) []int64 {
+	out := make([]int64, 0, len(in))
+	for _, raw := range in {
+		if n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64); err == nil {
+			out = append(out, n)
+		}
+	}
+
+	return out
+}

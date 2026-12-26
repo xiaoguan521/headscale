@@ -36,6 +36,10 @@ func Default() types.Config {
 		},
 		Credentials: types.CredentialsConfig{RevokedRetention: 168 * time.Hour},
 		DERP: types.DERPConfig{
+			Quota: types.RelayQuotaConfig{
+				DatabasePath: "/var/lib/headscale/relay-quota.sqlite",
+				Action:       "expire-node",
+			},
 			Server: types.DERPServerConfig{
 				VerifyClients:  true,
 				AddRegionToMap: true,
@@ -97,6 +101,15 @@ func Default() types.Config {
 			NodeStoreBatchTimeout:          500 * time.Millisecond,
 			RegisterCacheExpiration:        15 * time.Minute,
 			RegisterCacheMaxEntries:        1024,
+		},
+		KeyIssuer: types.KeyIssuerConfig{
+			TTL:        15 * time.Minute,
+			MaxTTL:     time.Hour,
+			DailyLimit: 10,
+			Cooldown:   30 * time.Second,
+			Telegram: types.TelegramKeyIssuerConfig{
+				PollTimeout: 30 * time.Second,
+			},
 		},
 	}
 }

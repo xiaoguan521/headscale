@@ -116,6 +116,19 @@ func (h *Headscale) handleRegister(
 		}
 	}
 
+	// An exhausted node must not renew itself with an old auth key or rotate
+	// its NodePublic key to bypass the whole-node quota action. Logout above
+	// remains available. This check is inert when quotas are disabled.
+	err = h.checkRelayQuotaRegistration(
+		ctx,
+		machineKey,
+		req.NodeKey,
+		req.OldNodeKey,
+	)
+	if err != nil {
+		return nil, err
+	}
+
 	// If the register request does not contain a Auth struct, it means we are logging
 	// out an existing node (legacy logout path for clients that send Auth=nil).
 	if req.Auth == nil {

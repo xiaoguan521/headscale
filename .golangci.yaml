@@ -125,7 +125,7 @@ linters:
         linters:
           - dupword
     paths:
-      - third_party$
+      - ^third_party/
       - builtin$
       - examples$
       - gen
@@ -145,7 +145,7 @@ formatters:
   exclusions:
     generated: lax
     paths:
-      - third_party$
+      - ^third_party/
       - builtin$
       - examples$
       - gen

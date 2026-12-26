@@ -62,7 +62,7 @@ A secret takes the value itself or `file:<path>` to read it from a file, e.g.
 - Whitespace around the content of the file is trimmed, an empty file is an error.
 - `headscale generate config --running` and `/debug/config` show a literal secret as `<redacted>`.
 
-The secrets are [`database.postgres.pass`](#database.postgres.pass), [`oidc.client_secret`](#oidc.client_secret), [`cli.api_key`](#cli.api_key) and every setting of [`dns.challenge.provider`](#dns.challenge.provider), where a non-string one, such as acme-dns `config`, is the JSON in the file.
+The secrets are [`database.postgres.pass`](#database.postgres.pass), [`oidc.client_secret`](#oidc.client_secret), [`cli.api_key`](#cli.api_key), [`key_issuer.telegram.bot_token`](#key_issuer.telegram.bot_token), [`key_issuer.webhook.token`](#key_issuer.webhook.token) and every setting of [`dns.challenge.provider`](#dns.challenge.provider), where a non-string one, such as acme-dns `config`, is the JSON in the file.
 
 On NixOS, load the secret as a systemd credential to keep it out of the Nix store:
 
@@ -804,6 +804,14 @@ The DERP map: the relay servers clients use when they cannot connect directly, f
 
     ```yaml
     derp:
+      quota:
+        enabled: false
+        database_path: /var/lib/headscale/relay-quota.sqlite
+        limit_bytes: 0
+        action: expire-node
+        node_ids: []
+        tags: []
+        exempt_node_ids: []
       server:
         enabled: false
         region_id: 0
@@ -819,6 +827,229 @@ The DERP map: the relay servers clients use when they cannot connect directly, f
         - https://controlplane.tailscale.com/derpmap/default
       paths: []
       refresh_interval: 3h
+    ```
+
+### `derp.quota` { #derp.quota data-toc-label="quota" }
+
+Limits explicitly selected nodes on the embedded DERP server. Disabled by default. See the fork's relay quota guide before enabling.
+
+??? example "All `derp.quota` keys and defaults"
+
+    ```yaml
+    derp:
+      quota:
+        enabled: false
+        database_path: /var/lib/headscale/relay-quota.sqlite
+        limit_bytes: 0
+        action: expire-node
+        node_ids: []
+        tags: []
+        exempt_node_ids: []
+    ```
+
+#### `derp.quota.enabled` { #derp.quota.enabled data-toc-label="enabled" }
+
+- **Type:** [boolean](#type-boolean)
+- **Default:** `false`
+- **Env:** `HEADSCALE_DERP_QUOTA_ENABLED`
+
+Enforces the quota. Requires the verified embedded DERP server as the only region: [`derp.urls`](#derp.urls) and [`derp.paths`](#derp.paths) must both be empty.
+
+=== "YAML"
+
+    ```yaml
+    derp:
+      quota:
+        enabled: true
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_DERP_QUOTA_ENABLED=true
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.derp.quota.enabled = true;
+    ```
+
+#### `derp.quota.database_path` { #derp.quota.database_path data-toc-label="database_path" }
+
+- **Type:** [string](#type-string)
+- **Default:** `/var/lib/headscale/relay-quota.sqlite`
+- **Env:** `HEADSCALE_DERP_QUOTA_DATABASE_PATH`
+
+The quota ledger, relative to the config file. Persist this file and its SQLite WAL alongside the primary database.
+
+=== "YAML"
+
+    ```yaml
+    derp:
+      quota:
+        database_path: /srv/headscale/relay-quota.sqlite
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_DERP_QUOTA_DATABASE_PATH=/srv/headscale/relay-quota.sqlite
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.derp.quota.database_path = "/srv/headscale/relay-quota.sqlite";
+    ```
+
+#### `derp.quota.limit_bytes` { #derp.quota.limit_bytes data-toc-label="limit_bytes" }
+
+- **Type:** [integer](#type-integer)
+- **Default:** `0`
+- **Env:** `HEADSCALE_DERP_QUOTA_LIMIT_BYTES`
+
+Each selected node's lifetime send plus receive payload allowance in bytes. When enabled, explicitly set a positive value in the config file or HEADSCALE_DERP_QUOTA_LIMIT_BYTES; there is no built-in allowance. Only an explicit admin reset renews recorded usage.
+
+=== "YAML"
+
+    ```yaml
+    derp:
+      quota:
+        limit_bytes: 1048576
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_DERP_QUOTA_LIMIT_BYTES=1048576
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.derp.quota.limit_bytes = 1048576;
+    ```
+
+#### `derp.quota.action` { #derp.quota.action data-toc-label="action" }
+
+- **Type:** [string](#type-string)
+- **Default:** `expire-node`
+- **Env:** `HEADSCALE_DERP_QUOTA_ACTION`
+
+Expire-node (expires the whole node, including direct access) or deny-relay (drops relayed payloads, preserving existing direct paths).
+
+=== "YAML"
+
+    ```yaml
+    derp:
+      quota:
+        action: deny-relay
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_DERP_QUOTA_ACTION=deny-relay
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.derp.quota.action = "deny-relay";
+    ```
+
+#### `derp.quota.node_ids` { #derp.quota.node_ids data-toc-label="node_ids" }
+
+- **Type:** [list of strings](#type-list)
+- **Default:** `[]`
+- **Env:** `HEADSCALE_DERP_QUOTA_NODE_IDS` ([space-separated or JSON array](#env))
+
+Explicitly selects stable Headscale node IDs, as quoted strings. Key rotation never resets an ID's usage. At least one ID or tag is needed.
+
+=== "YAML"
+
+    ```yaml
+    derp:
+      quota:
+        node_ids:
+          - "42"
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_DERP_QUOTA_NODE_IDS='["42"]'
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.derp.quota.node_ids = [
+      "42"
+    ];
+    ```
+
+#### `derp.quota.tags` { #derp.quota.tags data-toc-label="tags" }
+
+- **Type:** [list of strings](#type-list)
+- **Default:** `[]`
+- **Env:** `HEADSCALE_DERP_QUOTA_TAGS` ([space-separated or JSON array](#env))
+
+Selects nodes by authorized tag, not client-requested tags.
+
+=== "YAML"
+
+    ```yaml
+    derp:
+      quota:
+        tags:
+          - tag:relay-metered
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_DERP_QUOTA_TAGS='["tag:relay-metered"]'
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.derp.quota.tags = [
+      "tag:relay-metered"
+    ];
+    ```
+
+#### `derp.quota.exempt_node_ids` { #derp.quota.exempt_node_ids data-toc-label="exempt_node_ids" }
+
+- **Type:** [list of strings](#type-list)
+- **Default:** `[]`
+- **Env:** `HEADSCALE_DERP_QUOTA_EXEMPT_NODE_IDS` ([space-separated or JSON array](#env))
+
+Excludes IDs even when selected above. Use this for infrastructure and admin devices; an exemption never deletes usage.
+
+=== "YAML"
+
+    ```yaml
+    derp:
+      quota:
+        exempt_node_ids:
+          - "1"
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_DERP_QUOTA_EXEMPT_NODE_IDS='["1"]'
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.derp.quota.exempt_node_ids = [
+      "1"
+    ];
     ```
 
 ### `derp.server` { #derp.server data-toc-label="server" }
@@ -3661,6 +3892,518 @@ The longest a partial batch of node changes waits before the rebuild; must be po
 
     ```nix
     services.headscale.settings.tuning.node_store_batch_timeout = "1s";
+    ```
+
+## `key_issuer` { #key_issuer data-toc-label="key_issuer" }
+
+Issues one-time, short-lived pre-authentication keys via built-in Telegram long polling and an authenticated HTTP webhook. Disabled by default.
+
+??? example "All `key_issuer` keys and defaults"
+
+    ```yaml
+    key_issuer:
+      enabled: false
+      user: ""
+      tags: []
+      ephemeral: false
+      ttl: 15m
+      max_ttl: 1h
+      daily_limit: 10
+      cooldown: 30s
+      telegram:
+        enabled: false
+        bot_token: ""
+        allowed_user_ids: []
+        allowed_chat_ids: []
+        poll_timeout: 30s
+      webhook:
+        enabled: false
+        token: ""
+        allowed_requesters: []
+    ```
+
+### `key_issuer.enabled` { #key_issuer.enabled data-toc-label="enabled" }
+
+- **Type:** [boolean](#type-boolean)
+- **Default:** `false`
+- **Env:** `HEADSCALE_KEY_ISSUER_ENABLED`
+
+Turns on the one-time pre-authentication key issuer.
+
+=== "YAML"
+
+    ```yaml
+    key_issuer:
+      enabled: true
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_KEY_ISSUER_ENABLED=true
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.key_issuer.enabled = true;
+    ```
+
+### `key_issuer.user` { #key_issuer.user data-toc-label="user" }
+
+- **Type:** [string](#type-string)
+- **Default:** `""`
+- **Env:** `HEADSCALE_KEY_ISSUER_USER`
+
+The Headscale user name or numeric ID that owns issued keys. Leave empty to issue tag-only keys when [`key_issuer.tags`](#key_issuer.tags) is set.
+
+=== "YAML"
+
+    ```yaml
+    key_issuer:
+      user: default
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_KEY_ISSUER_USER=default
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.key_issuer.user = "default";
+    ```
+
+### `key_issuer.tags` { #key_issuer.tags data-toc-label="tags" }
+
+- **Type:** [list of strings](#type-list)
+- **Default:** `[]`
+- **Env:** `HEADSCALE_KEY_ISSUER_TAGS` ([space-separated or JSON array](#env))
+
+ACL tags attached to every issued key (each must start with `tag:`). Combine with [`derp.quota.tags`](#derp.quota.tags) to meter relayed traffic on newly enrolled devices.
+
+=== "YAML"
+
+    ```yaml
+    key_issuer:
+      tags:
+        - tag:relay-metered
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_KEY_ISSUER_TAGS='["tag:relay-metered"]'
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.key_issuer.tags = [
+      "tag:relay-metered"
+    ];
+    ```
+
+### `key_issuer.ephemeral` { #key_issuer.ephemeral data-toc-label="ephemeral" }
+
+- **Type:** [boolean](#type-boolean)
+- **Default:** `false`
+- **Env:** `HEADSCALE_KEY_ISSUER_EPHEMERAL`
+
+Marks issued keys as ephemeral so inactive nodes are removed automatically.
+
+=== "YAML"
+
+    ```yaml
+    key_issuer:
+      ephemeral: true
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_KEY_ISSUER_EPHEMERAL=true
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.key_issuer.ephemeral = true;
+    ```
+
+### `key_issuer.ttl` { #key_issuer.ttl data-toc-label="ttl" }
+
+- **Type:** [duration](#type-duration)
+- **Default:** `15m`
+- **Env:** `HEADSCALE_KEY_ISSUER_TTL`
+
+The default lifetime of each issued one-time key, between 1m and 24h.
+
+=== "YAML"
+
+    ```yaml
+    key_issuer:
+      ttl: 10m
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_KEY_ISSUER_TTL=10m
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.key_issuer.ttl = "10m";
+    ```
+
+### `key_issuer.max_ttl` { #key_issuer.max_ttl data-toc-label="max_ttl" }
+
+- **Type:** [duration](#type-duration)
+- **Default:** `1h`
+- **Env:** `HEADSCALE_KEY_ISSUER_MAX_TTL`
+
+The upper bound a webhook caller may request for a key lifetime, up to 24h. Zero caps callers at [`key_issuer.ttl`](#key_issuer.ttl).
+
+=== "YAML"
+
+    ```yaml
+    key_issuer:
+      max_ttl: 2h
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_KEY_ISSUER_MAX_TTL=2h
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.key_issuer.max_ttl = "2h";
+    ```
+
+### `key_issuer.daily_limit` { #key_issuer.daily_limit data-toc-label="daily_limit" }
+
+- **Type:** [integer](#type-integer)
+- **Default:** `10`
+- **Env:** `HEADSCALE_KEY_ISSUER_DAILY_LIMIT`
+
+The maximum number of keys one requester may mint in a rolling 24h window. Zero disables the daily cap.
+
+=== "YAML"
+
+    ```yaml
+    key_issuer:
+      daily_limit: 5
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_KEY_ISSUER_DAILY_LIMIT=5
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.key_issuer.daily_limit = 5;
+    ```
+
+### `key_issuer.cooldown` { #key_issuer.cooldown data-toc-label="cooldown" }
+
+- **Type:** [duration](#type-duration)
+- **Default:** `30s`
+- **Env:** `HEADSCALE_KEY_ISSUER_COOLDOWN`
+
+The minimum interval between consecutive key requests from the same requester. Zero disables the cooldown.
+
+=== "YAML"
+
+    ```yaml
+    key_issuer:
+      cooldown: 1m
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_KEY_ISSUER_COOLDOWN=1m
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.key_issuer.cooldown = "1m";
+    ```
+
+### `key_issuer.telegram` { #key_issuer.telegram data-toc-label="telegram" }
+
+Configures the built-in Telegram bot using long polling.
+
+??? example "All `key_issuer.telegram` keys and defaults"
+
+    ```yaml
+    key_issuer:
+      telegram:
+        enabled: false
+        bot_token: ""
+        allowed_user_ids: []
+        allowed_chat_ids: []
+        poll_timeout: 30s
+    ```
+
+#### `key_issuer.telegram.enabled` { #key_issuer.telegram.enabled data-toc-label="enabled" }
+
+- **Type:** [boolean](#type-boolean)
+- **Default:** `false`
+- **Env:** `HEADSCALE_KEY_ISSUER_TELEGRAM_ENABLED`
+
+Runs the built-in Telegram bot poller inside `headscale serve`.
+
+=== "YAML"
+
+    ```yaml
+    key_issuer:
+      telegram:
+        enabled: true
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_KEY_ISSUER_TELEGRAM_ENABLED=true
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.key_issuer.telegram.enabled = true;
+    ```
+
+#### `key_issuer.telegram.bot_token` { #key_issuer.telegram.bot_token data-toc-label="bot_token" }
+
+- **Type:** [secret](#secrets)
+- **Default:** `""`
+- **Env:** `HEADSCALE_KEY_ISSUER_TELEGRAM_BOT_TOKEN`
+
+The Telegram bot token from BotFather, inline or as `file:<path>`.
+
+=== "YAML"
+
+    ```yaml
+    key_issuer:
+      telegram:
+        bot_token: file:/run/secrets/telegram_bot_token
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_KEY_ISSUER_TELEGRAM_BOT_TOKEN=file:/run/secrets/telegram_bot_token
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.key_issuer.telegram.bot_token = "file:\${CREDENTIALS_DIRECTORY}/key_issuer_telegram_bot_token";
+    systemd.services.headscale.serviceConfig.LoadCredential = [ "key_issuer_telegram_bot_token:/run/secrets/telegram_bot_token" ];
+    ```
+
+#### `key_issuer.telegram.allowed_user_ids` { #key_issuer.telegram.allowed_user_ids data-toc-label="allowed_user_ids" }
+
+- **Type:** [list of strings](#type-list)
+- **Default:** `[]`
+- **Env:** `HEADSCALE_KEY_ISSUER_TELEGRAM_ALLOWED_USER_IDS` ([space-separated or JSON array](#env))
+
+Lists Telegram numeric user IDs permitted to request keys. Required when [`key_issuer.telegram.enabled`](#key_issuer.telegram.enabled) is true.
+
+=== "YAML"
+
+    ```yaml
+    key_issuer:
+      telegram:
+        allowed_user_ids:
+          - "123456789"
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_KEY_ISSUER_TELEGRAM_ALLOWED_USER_IDS='["123456789"]'
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.key_issuer.telegram.allowed_user_ids = [
+      "123456789"
+    ];
+    ```
+
+#### `key_issuer.telegram.allowed_chat_ids` { #key_issuer.telegram.allowed_chat_ids data-toc-label="allowed_chat_ids" }
+
+- **Type:** [list of strings](#type-list)
+- **Default:** `[]`
+- **Env:** `HEADSCALE_KEY_ISSUER_TELEGRAM_ALLOWED_CHAT_IDS` ([space-separated or JSON array](#env))
+
+Restricts requests to specific numeric chat or group IDs. Leave empty to accept any chat from an allowed user.
+
+=== "YAML"
+
+    ```yaml
+    key_issuer:
+      telegram:
+        allowed_chat_ids:
+          - "-1001234567890"
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_KEY_ISSUER_TELEGRAM_ALLOWED_CHAT_IDS='["-1001234567890"]'
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.key_issuer.telegram.allowed_chat_ids = [
+      "-1001234567890"
+    ];
+    ```
+
+#### `key_issuer.telegram.poll_timeout` { #key_issuer.telegram.poll_timeout data-toc-label="poll_timeout" }
+
+- **Type:** [duration](#type-duration)
+- **Default:** `30s`
+- **Env:** `HEADSCALE_KEY_ISSUER_TELEGRAM_POLL_TIMEOUT`
+
+The long-polling wait duration per Telegram request, between 5s and 60s.
+
+=== "YAML"
+
+    ```yaml
+    key_issuer:
+      telegram:
+        poll_timeout: 20s
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_KEY_ISSUER_TELEGRAM_POLL_TIMEOUT=20s
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.key_issuer.telegram.poll_timeout = "20s";
+    ```
+
+### `key_issuer.webhook` { #key_issuer.webhook data-toc-label="webhook" }
+
+Configures the authenticated HTTP endpoint at `/bot/issue-key` for external bots such as OpenClaw or WeChat bridges.
+
+??? example "All `key_issuer.webhook` keys and defaults"
+
+    ```yaml
+    key_issuer:
+      webhook:
+        enabled: false
+        token: ""
+        allowed_requesters: []
+    ```
+
+#### `key_issuer.webhook.enabled` { #key_issuer.webhook.enabled data-toc-label="enabled" }
+
+- **Type:** [boolean](#type-boolean)
+- **Default:** `false`
+- **Env:** `HEADSCALE_KEY_ISSUER_WEBHOOK_ENABLED`
+
+Exposes `POST /bot/issue-key` on the main HTTP server.
+
+=== "YAML"
+
+    ```yaml
+    key_issuer:
+      webhook:
+        enabled: true
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_KEY_ISSUER_WEBHOOK_ENABLED=true
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.key_issuer.webhook.enabled = true;
+    ```
+
+#### `key_issuer.webhook.token` { #key_issuer.webhook.token data-toc-label="token" }
+
+- **Type:** [secret](#secrets)
+- **Default:** `""`
+- **Env:** `HEADSCALE_KEY_ISSUER_WEBHOOK_TOKEN`
+
+The shared secret required in the Authorization bearer header or `X-Issuer-Token`, inline or as `file:<path>`.
+
+=== "YAML"
+
+    ```yaml
+    key_issuer:
+      webhook:
+        token: file:/run/secrets/key_issuer_token
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_KEY_ISSUER_WEBHOOK_TOKEN=file:/run/secrets/key_issuer_token
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.key_issuer.webhook.token = "file:\${CREDENTIALS_DIRECTORY}/key_issuer_webhook_token";
+    systemd.services.headscale.serviceConfig.LoadCredential = [ "key_issuer_webhook_token:/run/secrets/key_issuer_token" ];
+    ```
+
+#### `key_issuer.webhook.allowed_requesters` { #key_issuer.webhook.allowed_requesters data-toc-label="allowed_requesters" }
+
+- **Type:** [list of strings](#type-list)
+- **Default:** `[]`
+- **Env:** `HEADSCALE_KEY_ISSUER_WEBHOOK_ALLOWED_REQUESTERS` ([space-separated or JSON array](#env))
+
+Restricts webhook issuance to listed requester identifiers. Leave empty to allow any requester presented by an authenticated caller.
+
+=== "YAML"
+
+    ```yaml
+    key_issuer:
+      webhook:
+        allowed_requesters:
+          - wx:alice
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_KEY_ISSUER_WEBHOOK_ALLOWED_REQUESTERS='["wx:alice"]'
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.key_issuer.webhook.allowed_requesters = [
+      "wx:alice"
+    ];
     ```
 
 ## Removed keys { #removed-keys }

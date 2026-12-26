@@ -18,9 +18,9 @@ import (
 	"github.com/coder/websocket"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/util"
+	"github.com/juanfont/headscale/third_party/derpserver"
 	"github.com/rs/zerolog/log"
 	"tailscale.com/derp"
-	"tailscale.com/derp/derpserver"
 	"tailscale.com/envknob"
 	"tailscale.com/net/stunserver"
 	"tailscale.com/net/wsconn"
@@ -89,6 +89,11 @@ func NewDERPServer(
 // shutting down the HTTP server does not reach them.
 func (d *DERPServer) Close() error {
 	return d.tailscaleDERP.Close()
+}
+
+// SetPacketGate installs admission before the first DERP connection is served.
+func (d *DERPServer) SetPacketGate(gate func(src, dst key.NodePublic, size int) bool) {
+	d.tailscaleDERP.PacketGate = gate
 }
 
 func (d *DERPServer) GenerateRegion() (tailcfg.DERPRegion, error) {

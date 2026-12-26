@@ -17,8 +17,10 @@ import (
 
 	"github.com/juanfont/headscale/hscontrol/config"
 	"github.com/juanfont/headscale/hscontrol/db"
+	"github.com/juanfont/headscale/hscontrol/derp/quota"
 	derpServer "github.com/juanfont/headscale/hscontrol/derp/server"
 	"github.com/juanfont/headscale/hscontrol/dns"
+	"github.com/juanfont/headscale/hscontrol/keyissuer"
 	"github.com/juanfont/headscale/hscontrol/mapper"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
@@ -70,10 +72,14 @@ const (
 
 // Headscale represents the base app of the service.
 type Headscale struct {
-	cfg             *types.Config
-	state           *state.State
-	noisePrivateKey *key.MachinePrivate
-	ephemeralGC     *db.EphemeralGarbageCollector
+	relayQuota        *quota.Manager
+	keyIssuer         *keyissuer.Service
+	keyIssuerWebhook  *keyissuer.WebhookHandler
+	keyIssuerTelegram *keyissuer.TelegramBot
+	cfg               *types.Config
+	state             *state.State
+	noisePrivateKey   *key.MachinePrivate
+	ephemeralGC       *db.EphemeralGarbageCollector
 
 	// The three APIs, built once and shared by the TCP router and the unix
 	// socket: /api/v1 is the legacy API, /api/v2 the Tailscale API and
@@ -190,6 +196,7 @@ func NewHeadscale(ctx context.Context, cfg *types.Config) (_ *Headscale, err err
 	defer func() {
 		if err != nil {
 			app.closeOIDC()
+			app.closeRelayQuota()
 
 			_ = s.Close()
 		}
@@ -277,35 +284,64 @@ func NewHeadscale(ctx context.Context, cfg *types.Config) (_ *Headscale, err err
 		return nil, err
 	}
 
-	if cfg.DERP.Server.Enabled {
-		derpServerKey, err := readOrCreatePrivateKey(
-			cfg.AbsPath(cfg.DERP.Server.PrivateKeyPath),
-		)
-		if err != nil {
-			return nil, fmt.Errorf("reading or creating DERP server private key: %w", err)
-		}
-
-		if derpServerKey.Equal(*noisePrivateKey) {
-			return nil, config.ErrSameKey
-		}
-
-		if cfg.DERP.Server.VerifyClients {
-			registerDERPVerify(app.handleVerifyRequest)
-		}
-
-		embeddedDERPServer, err := derpServer.NewDERPServer(
-			cfg.ServerURL,
-			key.NodePrivate(*derpServerKey),
-			&cfg.DERP,
-		)
+	if cfg.DERP.Quota.Enabled {
+		app.relayQuota, err = app.newRelayQuota(ctx)
 		if err != nil {
 			return nil, err
 		}
+	}
 
-		app.DERPServer = embeddedDERPServer
+	if cfg.KeyIssuer.Enabled {
+		err = app.initKeyIssuer()
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	err = app.initDERPServer(noisePrivateKey)
+	if err != nil {
+		return nil, err
 	}
 
 	return &app, nil
+}
+
+func (h *Headscale) initDERPServer(noisePrivateKey *key.MachinePrivate) error {
+	cfg := h.cfg
+	if !cfg.DERP.Server.Enabled {
+		return nil
+	}
+
+	derpServerKey, err := readOrCreatePrivateKey(
+		cfg.AbsPath(cfg.DERP.Server.PrivateKeyPath),
+	)
+	if err != nil {
+		return fmt.Errorf("reading or creating DERP server private key: %w", err)
+	}
+
+	if derpServerKey.Equal(*noisePrivateKey) {
+		return config.ErrSameKey
+	}
+
+	if cfg.DERP.Server.VerifyClients {
+		registerDERPVerify(h.handleVerifyRequest)
+	}
+
+	embeddedDERPServer, err := derpServer.NewDERPServer(
+		cfg.ServerURL,
+		key.NodePrivate(*derpServerKey),
+		&cfg.DERP,
+	)
+	if err != nil {
+		return err
+	}
+
+	h.DERPServer = embeddedDERPServer
+	if h.relayQuota != nil {
+		h.DERPServer.SetPacketGate(h.relayQuota.Allow)
+	}
+
+	return nil
 }
 
 func readOrCreatePrivateKey(path string) (*key.MachinePrivate, error) {

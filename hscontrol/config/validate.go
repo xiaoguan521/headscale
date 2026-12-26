@@ -301,6 +301,8 @@ func Validate(c *types.Config) error {
 		}
 	}
 
+	validateKeyIssuer(c, v)
+
 	return v.Err()
 }
 
@@ -640,6 +642,8 @@ func validateLog(c *types.Config, v *configValidator) {
 // validateDERP records ConfigErrors when the embedded DERP server is
 // enabled without the addresses or paths it needs.
 func validateDERP(c *types.Config, v *configValidator) {
+	validateRelayQuota(c, v)
+
 	server := c.DERP.Server
 	if !server.Enabled {
 		return
@@ -737,6 +741,205 @@ func validateDERP(c *types.Config, v *configValidator) {
 			},
 			Hint: "list at least one DERP map file (.yaml, .yml, .json or .hujson) in derp.paths, or set add_region_to_map: true",
 		})
+	}
+}
+
+func validateRelayQuota(c *types.Config, v *configValidator) {
+	q := c.DERP.Quota
+	if !q.Enabled {
+		return
+	}
+
+	add := func(reason string) {
+		v.Add(&types.ConfigError{
+			Reason: reason,
+			Hint:   "see docs/ref/relay-quota.md; disable derp.quota.enabled to keep existing behavior",
+		})
+	}
+	if !c.DERP.Server.Enabled || !c.DERP.Server.VerifyClients ||
+		!c.DERP.Server.AddRegionToMap {
+		add(
+			"derp.quota requires the embedded server, verify_clients and add_region_to_map",
+		)
+	}
+
+	if len(c.DERP.URLs) != 0 || len(c.DERP.Paths) != 0 || c.DERP.DERPMap != nil {
+		add(
+			"derp.quota requires derp.urls: [] and derp.paths: [] with no injected DERP map",
+		)
+	}
+
+	if q.LimitBytes <= 0 {
+		v.Add(&types.ConfigError{
+			Reason: "derp.quota.limit_bytes must be explicitly set to a positive byte count when derp.quota.enabled is true",
+			Hint:   "set derp.quota.limit_bytes in the configuration file or HEADSCALE_DERP_QUOTA_LIMIT_BYTES in the server environment",
+		})
+	}
+
+	if q.Action != "expire-node" && q.Action != "deny-relay" {
+		add("derp.quota.action must be expire-node or deny-relay")
+	}
+
+	if len(q.NodeIDs)+len(q.Tags) == 0 {
+		add(
+			"derp.quota requires explicit node_ids or tags; it never meters all nodes implicitly",
+		)
+	}
+
+	for _, id := range append(slices.Clone(q.NodeIDs), q.ExemptNodeIDs...) {
+		n, err := types.ParseNodeID(id)
+		if err != nil || n == 0 {
+			add("derp.quota node IDs must be positive decimal strings")
+		}
+	}
+
+	for _, tag := range q.Tags {
+		if !strings.HasPrefix(tag, "tag:") || len(tag) <= len("tag:") {
+			add("derp.quota.tags must contain tag: names")
+		}
+	}
+
+	if q.DatabasePath == "" {
+		add("derp.quota.database_path is required")
+		return
+	}
+
+	for _, path := range []string{c.Database.Sqlite.Path, c.Noise.PrivateKeyPath, c.DERP.Server.PrivateKeyPath} {
+		if path != "" &&
+			filepath.Clean(c.AbsPath(path)) == filepath.Clean(c.AbsPath(q.DatabasePath)) {
+			add(
+				"derp.quota.database_path must differ from the primary database and private key files",
+			)
+		}
+	}
+}
+
+func validateKeyIssuer(c *types.Config, v *configValidator) {
+	ki := c.KeyIssuer
+	if !ki.Enabled {
+		return
+	}
+
+	add := func(reason, hint string) {
+		v.Add(&types.ConfigError{
+			Reason: reason,
+			Hint:   hint,
+		})
+	}
+
+	const (
+		minKeyTTL      = time.Minute
+		maxKeyTTL      = 24 * time.Hour
+		minPollTimeout = 5 * time.Second
+		maxPollTimeout = 60 * time.Second
+	)
+
+	if strings.TrimSpace(ki.User) == "" && len(ki.Tags) == 0 {
+		add(
+			"key_issuer requires at least one of key_issuer.user or key_issuer.tags",
+			"set key_issuer.user to a Headscale user name/ID and/or list tag: entries in key_issuer.tags",
+		)
+	}
+
+	for _, tag := range ki.Tags {
+		if !strings.HasPrefix(tag, "tag:") || len(tag) <= len("tag:") {
+			add(
+				"key_issuer.tags must contain tag: names",
+				`prefix each tag with "tag:", e.g. "tag:relay-metered"`,
+			)
+		}
+	}
+
+	if ki.TTL < minKeyTTL || ki.TTL > maxKeyTTL {
+		add(
+			"key_issuer.ttl must be between 1m and 24h",
+			`set key_issuer.ttl to a short lifetime such as "15m"`,
+		)
+	}
+
+	if ki.MaxTTL < 0 || ki.MaxTTL > maxKeyTTL {
+		add(
+			"key_issuer.max_ttl must be between 0 and 24h",
+			`set key_issuer.max_ttl to "1h" or 0 to cap callers at key_issuer.ttl`,
+		)
+	} else if ki.MaxTTL > 0 && ki.MaxTTL < ki.TTL {
+		add(
+			"key_issuer.max_ttl must be greater than or equal to key_issuer.ttl",
+			"raise key_issuer.max_ttl or lower key_issuer.ttl",
+		)
+	}
+
+	if ki.DailyLimit < 0 {
+		add(
+			"key_issuer.daily_limit must be zero or positive",
+			"set key_issuer.daily_limit to a positive number or 0 to disable the daily limit",
+		)
+	}
+
+	if ki.Cooldown < 0 {
+		add(
+			"key_issuer.cooldown must be zero or positive",
+			`set key_issuer.cooldown to a duration such as "30s" or 0 to disable`,
+		)
+	}
+
+	if !ki.Telegram.Enabled && !ki.Webhook.Enabled {
+		add(
+			"key_issuer.enabled requires at least one channel (key_issuer.telegram.enabled or key_issuer.webhook.enabled)",
+			"enable key_issuer.telegram.enabled and/or key_issuer.webhook.enabled, or set key_issuer.enabled: false",
+		)
+	}
+
+	if ki.Telegram.Enabled {
+		if strings.TrimSpace(string(ki.Telegram.BotToken)) == "" {
+			add(
+				"key_issuer.telegram.bot_token is required when key_issuer.telegram.enabled is true",
+				`set key_issuer.telegram.bot_token or use "file:/path/to/telegram_bot_token"`,
+			)
+		}
+
+		if len(ki.Telegram.AllowedUserIDs) == 0 {
+			add(
+				"key_issuer.telegram.allowed_user_ids must not be empty when key_issuer.telegram.enabled is true",
+				"list at least one numeric Telegram user ID in key_issuer.telegram.allowed_user_ids",
+			)
+		}
+
+		for _, id := range ki.Telegram.AllowedUserIDs {
+			n, err := strconv.ParseInt(strings.TrimSpace(id), 10, 64)
+			if err != nil || n <= 0 {
+				add(
+					"key_issuer.telegram.allowed_user_ids must contain positive numeric Telegram user IDs",
+					`quote numeric Telegram user IDs as strings, e.g. ["123456789"]`,
+				)
+			}
+		}
+
+		for _, id := range ki.Telegram.AllowedChatIDs {
+			n, err := strconv.ParseInt(strings.TrimSpace(id), 10, 64)
+			if err != nil || n == 0 {
+				add(
+					"key_issuer.telegram.allowed_chat_ids must contain non-zero numeric Telegram chat IDs",
+					`quote numeric Telegram chat IDs as strings, e.g. ["-1001234567890"]`,
+				)
+			}
+		}
+
+		if ki.Telegram.PollTimeout < minPollTimeout || ki.Telegram.PollTimeout > maxPollTimeout {
+			add(
+				"key_issuer.telegram.poll_timeout must be between 5s and 60s",
+				`set key_issuer.telegram.poll_timeout to "30s"`,
+			)
+		}
+	}
+
+	if ki.Webhook.Enabled {
+		if strings.TrimSpace(string(ki.Webhook.Token)) == "" {
+			add(
+				"key_issuer.webhook.token is required when key_issuer.webhook.enabled is true",
+				`set key_issuer.webhook.token or use "file:/path/to/key_issuer_token"`,
+			)
+		}
 	}
 }
 
@@ -1149,7 +1352,8 @@ func Warnings(c *types.Config) []string {
 
 	warnings = append(
 		warnings,
-		dns.ExtraRecordWarnings("dns.extra_records", c.DNSConfig.ExtraRecords)...)
+		dns.ExtraRecordWarnings("dns.extra_records", c.DNSConfig.ExtraRecords)...,
+	)
 
 	return append(warnings, c.DNSConfig.NameserverWarnings()...)
 }

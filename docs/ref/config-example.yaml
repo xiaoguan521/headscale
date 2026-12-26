@@ -147,6 +147,39 @@ credentials:
 # [DERP](https://headscale.net/stable/ref/derp/).
 derp:
 
+  # Limits explicitly selected nodes on the embedded DERP server. Disabled by
+  # default. See the fork's relay quota guide before enabling.
+  quota:
+
+    # Enforces the quota. Requires the verified embedded DERP server as the only
+    # region: `derp.urls` and `derp.paths` must both be empty.
+    enabled: false
+
+    # The quota ledger, relative to the config file. Persist this file and its
+    # SQLite WAL alongside the primary database.
+    database_path: /var/lib/headscale/relay-quota.sqlite
+
+    # Each selected node's lifetime send plus receive payload allowance in
+    # bytes. When enabled, explicitly set a positive value in the config file or
+    # HEADSCALE_DERP_QUOTA_LIMIT_BYTES; there is no built-in allowance. Only an
+    # explicit admin reset renews recorded usage.
+    limit_bytes: 0
+
+    # Expire-node (expires the whole node, including direct access) or
+    # deny-relay (drops relayed payloads, preserving existing direct paths).
+    action: expire-node
+
+    # Explicitly selects stable Headscale node IDs, as quoted strings. Key
+    # rotation never resets an ID's usage. At least one ID or tag is needed.
+    node_ids: []
+
+    # Selects nodes by authorized tag, not client-requested tags.
+    tags: []
+
+    # Excludes IDs even when selected above. Use this for infrastructure and
+    # admin devices; an exemption never deletes usage.
+    exempt_node_ids: []
+
   # The embedded DERP server, a relay and STUN server run by headscale itself.
   # See [Enable embedded
   # DERP](https://headscale.net/stable/ref/derp/#enable-embedded-derp).
@@ -624,3 +657,71 @@ tuning:
   # be positive. Lower values answer single changes faster at the cost of more
   # rebuilds.
   node_store_batch_timeout: 500ms
+
+# Issues one-time, short-lived pre-authentication keys via built-in Telegram
+# long polling and an authenticated HTTP webhook. Disabled by default.
+key_issuer:
+
+  # Turns on the one-time pre-authentication key issuer.
+  enabled: false
+
+  # The Headscale user name or numeric ID that owns issued keys. Leave empty to
+  # issue tag-only keys when `key_issuer.tags` is set.
+  user: ""
+
+  # ACL tags attached to every issued key (each must start with `tag:`). Combine
+  # with `derp.quota.tags` to meter relayed traffic on newly enrolled devices.
+  tags: []
+
+  # Marks issued keys as ephemeral so inactive nodes are removed automatically.
+  ephemeral: false
+
+  # The default lifetime of each issued one-time key, between 1m and 24h.
+  ttl: 15m
+
+  # The upper bound a webhook caller may request for a key lifetime, up to 24h.
+  # Zero caps callers at `key_issuer.ttl`.
+  max_ttl: 1h
+
+  # The maximum number of keys one requester may mint in a rolling 24h window.
+  # Zero disables the daily cap.
+  daily_limit: 10
+
+  # The minimum interval between consecutive key requests from the same
+  # requester. Zero disables the cooldown.
+  cooldown: 30s
+
+  # Configures the built-in Telegram bot using long polling.
+  telegram:
+
+    # Runs the built-in Telegram bot poller inside `headscale serve`.
+    enabled: false
+
+    # The Telegram bot token from BotFather, inline or as `file:<path>`.
+    bot_token: ""
+
+    # Lists Telegram numeric user IDs permitted to request keys. Required when
+    # `key_issuer.telegram.enabled` is true.
+    allowed_user_ids: []
+
+    # Restricts requests to specific numeric chat or group IDs. Leave empty to
+    # accept any chat from an allowed user.
+    allowed_chat_ids: []
+
+    # The long-polling wait duration per Telegram request, between 5s and 60s.
+    poll_timeout: 30s
+
+  # Configures the authenticated HTTP endpoint at `/bot/issue-key` for external
+  # bots such as OpenClaw or WeChat bridges.
+  webhook:
+
+    # Exposes `POST /bot/issue-key` on the main HTTP server.
+    enabled: false
+
+    # The shared secret required in the Authorization bearer header or
+    # `X-Issuer-Token`, inline or as `file:<path>`.
+    token: ""
+
+    # Restricts webhook issuance to listed requester identifiers. Leave empty to
+    # allow any requester presented by an authenticated caller.
+    allowed_requesters: []

@@ -127,6 +127,7 @@ func (h *Headscale) Serve(ctx context.Context) (err error) {
 	// Every start below is followed by its deferred stop, so any return
 	// stops what started, in reverse. State closes last.
 	defer h.closeState(ctx)
+	defer h.closeRelayQuota()
 	defer h.closeOIDC()
 	defer h.closeChallenges(ctx)
 
@@ -185,6 +186,12 @@ func (h *Headscale) Serve(ctx context.Context) (err error) {
 	//nolint:contextcheck // its stop runs after ctx ended; drain carries the deadline
 	stopMapSessions := h.startMapSessions(drain)
 	defer stopMapSessions()
+
+	stopQuota := h.startRelayQuota(ctx)
+	defer stopQuota()
+
+	stopKeyIssuer := h.startKeyIssuer(ctx)
+	defer stopKeyIssuer()
 
 	stopDERP, err := h.startDERP(ctx, errorGroup)
 	if err != nil {
