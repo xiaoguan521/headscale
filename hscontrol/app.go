@@ -20,6 +20,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/derp/quota"
 	derpServer "github.com/juanfont/headscale/hscontrol/derp/server"
 	"github.com/juanfont/headscale/hscontrol/dns"
+	"github.com/juanfont/headscale/hscontrol/keyissuer"
 	"github.com/juanfont/headscale/hscontrol/mapper"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
@@ -71,11 +72,14 @@ const (
 
 // Headscale represents the base app of the service.
 type Headscale struct {
-	relayQuota      *quota.Manager
-	cfg             *types.Config
-	state           *state.State
-	noisePrivateKey *key.MachinePrivate
-	ephemeralGC     *db.EphemeralGarbageCollector
+	relayQuota        *quota.Manager
+	keyIssuer         *keyissuer.Service
+	keyIssuerWebhook  *keyissuer.WebhookHandler
+	keyIssuerTelegram *keyissuer.TelegramBot
+	cfg               *types.Config
+	state             *state.State
+	noisePrivateKey   *key.MachinePrivate
+	ephemeralGC       *db.EphemeralGarbageCollector
 
 	// The three APIs, built once and shared by the TCP router and the unix
 	// socket: /api/v1 is the legacy API, /api/v2 the Tailscale API and
@@ -282,6 +286,13 @@ func NewHeadscale(ctx context.Context, cfg *types.Config) (_ *Headscale, err err
 
 	if cfg.DERP.Quota.Enabled {
 		app.relayQuota, err = app.newRelayQuota(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if cfg.KeyIssuer.Enabled {
+		err = app.initKeyIssuer()
 		if err != nil {
 			return nil, err
 		}

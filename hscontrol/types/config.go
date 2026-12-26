@@ -298,6 +298,11 @@ type Config struct { //nolint:recvcheck // MarshalJSON reads a value, so a Confi
 	// Tuning holds performance settings that rarely need changing.
 	Tuning Tuning `koanf:"tuning"`
 
+	// KeyIssuer issues one-time, short-lived pre-authentication keys via
+	// built-in Telegram long polling and an authenticated HTTP webhook.
+	// Disabled by default.
+	KeyIssuer KeyIssuerConfig `koanf:"key_issuer"`
+
 	// ConfigDir is where [Config.AbsPath] resolves relative paths: the
 	// configuration file's directory, or the working directory without
 	// one. Set by the loader or from Go; it cannot be set from a file.
@@ -1067,6 +1072,86 @@ type Tuning struct {
 	// waits before the rebuild; must be positive. Lower values answer
 	// single changes faster at the cost of more rebuilds.
 	NodeStoreBatchTimeout time.Duration `example:"\"1s\"" koanf:"node_store_batch_timeout"`
+}
+
+// KeyIssuerConfig configures the built-in one-time pre-authentication key
+// issuing service for Telegram and webhook bots.
+type KeyIssuerConfig struct {
+	// Enabled turns on the one-time pre-authentication key issuer.
+	Enabled bool `koanf:"enabled"`
+
+	// User is the Headscale user name or numeric ID that owns issued keys.
+	// Leave empty to issue tag-only keys when `key_issuer.tags` is set.
+	User string `example:"\"default\"" koanf:"user"`
+
+	// Tags are ACL tags attached to every issued key (each must start with
+	// `tag:`). Combine with `derp.quota.tags` to meter relayed traffic on
+	// newly enrolled devices.
+	Tags []string `example:"[\"tag:relay-metered\"]" koanf:"tags"`
+
+	// Ephemeral marks issued keys as ephemeral so inactive nodes are removed
+	// automatically.
+	Ephemeral bool `koanf:"ephemeral"`
+
+	// TTL is the default lifetime of each issued one-time key, between 1m and
+	// 24h.
+	TTL time.Duration `example:"\"10m\"" koanf:"ttl"`
+
+	// MaxTTL is the upper bound a webhook caller may request for a key
+	// lifetime, up to 24h. Zero caps callers at `key_issuer.ttl`.
+	MaxTTL time.Duration `example:"\"2h\"" koanf:"max_ttl"`
+
+	// DailyLimit is the maximum number of keys one requester may mint in a
+	// rolling 24h window. Zero disables the daily cap.
+	DailyLimit int `example:"5" koanf:"daily_limit"`
+
+	// Cooldown is the minimum interval between consecutive key requests from
+	// the same requester. Zero disables the cooldown.
+	Cooldown time.Duration `example:"\"1m\"" koanf:"cooldown"`
+
+	// Telegram configures the built-in Telegram bot using long polling.
+	Telegram TelegramKeyIssuerConfig `koanf:"telegram"`
+
+	// Webhook configures the authenticated HTTP endpoint at `/bot/issue-key`
+	// for external bots such as OpenClaw or WeChat bridges.
+	Webhook WebhookKeyIssuerConfig `koanf:"webhook"`
+}
+
+// TelegramKeyIssuerConfig configures the built-in Telegram long-polling bot.
+type TelegramKeyIssuerConfig struct {
+	// Enabled runs the built-in Telegram bot poller inside `headscale serve`.
+	Enabled bool `koanf:"enabled"`
+
+	// BotToken is the Telegram bot token from BotFather, inline or as
+	// `file:<path>`.
+	BotToken Secret `example:"\"file:/run/secrets/telegram_bot_token\"" koanf:"bot_token"`
+
+	// AllowedUserIDs lists Telegram numeric user IDs permitted to request
+	// keys. Required when `key_issuer.telegram.enabled` is true.
+	AllowedUserIDs []string `example:"[\"123456789\"]" koanf:"allowed_user_ids"`
+
+	// AllowedChatIDs restricts requests to specific numeric chat or group IDs.
+	// Leave empty to accept any chat from an allowed user.
+	AllowedChatIDs []string `example:"[\"-1001234567890\"]" koanf:"allowed_chat_ids"`
+
+	// PollTimeout is the long-polling wait duration per Telegram request,
+	// between 5s and 60s.
+	PollTimeout time.Duration `example:"\"20s\"" koanf:"poll_timeout"`
+}
+
+// WebhookKeyIssuerConfig configures the authenticated key-issuing HTTP endpoint.
+type WebhookKeyIssuerConfig struct {
+	// Enabled exposes `POST /bot/issue-key` on the main HTTP server.
+	Enabled bool `koanf:"enabled"`
+
+	// Token is the shared secret required in the Authorization bearer header
+	// or `X-Issuer-Token`, inline or as `file:<path>`.
+	Token Secret `example:"\"file:/run/secrets/key_issuer_token\"" koanf:"token"`
+
+	// AllowedRequesters restricts webhook issuance to listed requester
+	// identifiers. Leave empty to allow any requester presented by an
+	// authenticated caller.
+	AllowedRequesters []string `example:"[\"wx:alice\"]" koanf:"allowed_requesters"`
 }
 
 // BatcherWorkerCount is BatcherWorkers, or [DefaultBatcherWorkers] when unset.

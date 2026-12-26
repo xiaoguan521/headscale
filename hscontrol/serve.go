@@ -190,6 +190,9 @@ func (h *Headscale) Serve(ctx context.Context) (err error) {
 	stopQuota := h.startRelayQuota(ctx)
 	defer stopQuota()
 
+	stopKeyIssuer := h.startKeyIssuer(ctx)
+	defer stopKeyIssuer()
+
 	stopDERP, err := h.startDERP(ctx, errorGroup)
 	if err != nil {
 		return err

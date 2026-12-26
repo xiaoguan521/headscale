@@ -1161,4 +1161,150 @@ in
       example = "1s";
     };
   };
+  key_issuer = {
+    enabled = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Turns on the one-time pre-authentication key issuer.
+      '';
+      example = true;
+    };
+    user = lib.mkOption {
+      type = lib.types.str;
+      default = "";
+      description = ''
+        The Headscale user name or numeric ID that owns issued keys. Leave empty to issue tag-only keys when `key_issuer.tags` is set.
+      '';
+      example = "default";
+    };
+    tags = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = ''
+        ACL tags attached to every issued key (each must start with `tag:`). Combine with `derp.quota.tags` to meter relayed traffic on newly enrolled devices.
+      '';
+      example = [
+        "tag:relay-metered"
+      ];
+    };
+    ephemeral = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Marks issued keys as ephemeral so inactive nodes are removed automatically.
+      '';
+      example = true;
+    };
+    ttl = lib.mkOption {
+      type = t.duration;
+      default = "15m";
+      description = ''
+        The default lifetime of each issued one-time key, between 1m and 24h.
+      '';
+      example = "10m";
+    };
+    max_ttl = lib.mkOption {
+      type = t.duration;
+      default = "1h";
+      description = ''
+        The upper bound a webhook caller may request for a key lifetime, up to 24h. Zero caps callers at `key_issuer.ttl`.
+      '';
+      example = "2h";
+    };
+    daily_limit = lib.mkOption {
+      type = lib.types.int;
+      default = 10;
+      description = ''
+        The maximum number of keys one requester may mint in a rolling 24h window. Zero disables the daily cap.
+      '';
+      example = 5;
+    };
+    cooldown = lib.mkOption {
+      type = t.duration;
+      default = "30s";
+      description = ''
+        The minimum interval between consecutive key requests from the same requester. Zero disables the cooldown.
+      '';
+      example = "1m";
+    };
+    telegram = {
+      enabled = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = ''
+          Runs the built-in Telegram bot poller inside `headscale serve`.
+        '';
+        example = true;
+      };
+      bot_token = lib.mkOption {
+        type = t.secretFile;
+        default = "";
+        description = ''
+          The Telegram bot token from BotFather, inline or as `file:<path>`.
+
+          On NixOS, the value must be `""` or `file:<path>`: load the secret as a systemd credential with `systemd.services.headscale.serviceConfig.LoadCredential = [ "key_issuer_telegram_bot_token:/run/secrets/key_issuer_telegram_bot_token" ];` and set this option to `"file:\''${CREDENTIALS_DIRECTORY}/key_issuer_telegram_bot_token"`.
+        '';
+        example = "file:/run/secrets/telegram_bot_token";
+      };
+      allowed_user_ids = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        description = ''
+          Lists Telegram numeric user IDs permitted to request keys. Required when `key_issuer.telegram.enabled` is true.
+        '';
+        example = [
+          "123456789"
+        ];
+      };
+      allowed_chat_ids = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        description = ''
+          Restricts requests to specific numeric chat or group IDs. Leave empty to accept any chat from an allowed user.
+        '';
+        example = [
+          "-1001234567890"
+        ];
+      };
+      poll_timeout = lib.mkOption {
+        type = t.duration;
+        default = "30s";
+        description = ''
+          The long-polling wait duration per Telegram request, between 5s and 60s.
+        '';
+        example = "20s";
+      };
+    };
+    webhook = {
+      enabled = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = ''
+          Exposes `POST /bot/issue-key` on the main HTTP server.
+        '';
+        example = true;
+      };
+      token = lib.mkOption {
+        type = t.secretFile;
+        default = "";
+        description = ''
+          The shared secret required in the Authorization bearer header or `X-Issuer-Token`, inline or as `file:<path>`.
+
+          On NixOS, the value must be `""` or `file:<path>`: load the secret as a systemd credential with `systemd.services.headscale.serviceConfig.LoadCredential = [ "key_issuer_webhook_token:/run/secrets/key_issuer_webhook_token" ];` and set this option to `"file:\''${CREDENTIALS_DIRECTORY}/key_issuer_webhook_token"`.
+        '';
+        example = "file:/run/secrets/key_issuer_token";
+      };
+      allowed_requesters = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        description = ''
+          Restricts webhook issuance to listed requester identifiers. Leave empty to allow any requester presented by an authenticated caller.
+        '';
+        example = [
+          "wx:alice"
+        ];
+      };
+    };
+  };
 }

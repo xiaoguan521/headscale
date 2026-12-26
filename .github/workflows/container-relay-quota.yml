@@ -54,10 +54,10 @@ jobs:
           go generate ./hscontrol/types/
           git diff --exit-code
 
-      - name: Test quota configuration and real DERP forwarding
+      - name: Test quota, key issuer, and real DERP forwarding
         run: |
-          go test -timeout=10m ./hscontrol/derp/... ./third_party/derpserver ./hscontrol/config ./hscontrol/types/...
-          go test -timeout=5m ./hscontrol -run '^TestRelayQuota'
+          go test -timeout=10m ./hscontrol/derp/... ./third_party/derpserver ./hscontrol/keyissuer/... ./hscontrol/config ./hscontrol/types/...
+          go test -timeout=5m ./hscontrol -run '^(TestRelayQuota|TestKeyIssuer)'
 
       - name: Install pinned container tools
         run: |

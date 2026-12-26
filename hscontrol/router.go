@@ -99,6 +99,10 @@ func (h *Headscale) createRouter(
 
 	r.Post("/verify", h.VerifyHandler)
 
+	if h.keyIssuerWebhook != nil {
+		r.Post("/bot/issue-key", h.keyIssuerWebhook.ServeHTTP)
+	}
+
 	if h.cfg.DERP.Server.Enabled {
 		r.HandleFunc(
 			"/derp",

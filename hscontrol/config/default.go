@@ -102,5 +102,14 @@ func Default() types.Config {
 			RegisterCacheExpiration:        15 * time.Minute,
 			RegisterCacheMaxEntries:        1024,
 		},
+		KeyIssuer: types.KeyIssuerConfig{
+			TTL:        15 * time.Minute,
+			MaxTTL:     time.Hour,
+			DailyLimit: 10,
+			Cooldown:   30 * time.Second,
+			Telegram: types.TelegramKeyIssuerConfig{
+				PollTimeout: 30 * time.Second,
+			},
+		},
 	}
 }

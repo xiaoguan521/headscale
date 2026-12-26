@@ -160,6 +160,22 @@ func TestConfigFields(t *testing.T) {
 		"tuning.register_cache_max_entries",
 		"tuning.node_store_batch_size",
 		"tuning.node_store_batch_timeout",
+		"key_issuer.enabled",
+		"key_issuer.user",
+		"key_issuer.tags",
+		"key_issuer.ephemeral",
+		"key_issuer.ttl",
+		"key_issuer.max_ttl",
+		"key_issuer.daily_limit",
+		"key_issuer.cooldown",
+		"key_issuer.telegram.enabled",
+		"key_issuer.telegram.bot_token",
+		"key_issuer.telegram.allowed_user_ids",
+		"key_issuer.telegram.allowed_chat_ids",
+		"key_issuer.telegram.poll_timeout",
+		"key_issuer.webhook.enabled",
+		"key_issuer.webhook.token",
+		"key_issuer.webhook.allowed_requesters",
 	}
 	// dns.extra_records is a list, a leaf like any other.
 	wantOpen := []string{
@@ -258,6 +274,9 @@ func TestConfigTree(t *testing.T) {
 		"api.cors",
 		"api.rate_limit",
 		"tuning",
+		"key_issuer",
+		"key_issuer.telegram",
+		"key_issuer.webhook",
 	}
 
 	var cfg Config
