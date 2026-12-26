@@ -83,10 +83,15 @@ jobs:
             --image-annotation="org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
             ./cmd/headscale)
           case "$reference" in
-            "$KO_DOCKER_REPO"@sha256:*) ;;
+            "$KO_DOCKER_REPO"@sha256:*|"$KO_DOCKER_REPO:sha-$GITHUB_SHA"@sha256:*) ;;
             *) printf 'Unexpected image reference: %s\n' "$reference" >&2; exit 1 ;;
           esac
-          printf 'reference=%s\n' "$reference" >> "$GITHUB_OUTPUT"
+          digest="${reference##*@}"
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            printf 'Unexpected image digest: %s\n' "$digest" >&2
+            exit 1
+          fi
+          printf 'reference=%s@%s\n' "$KO_DOCKER_REPO" "$digest" >> "$GITHUB_OUTPUT"
 
       - name: Smoke-test the actual container and mandatory runtime allowance
         env:

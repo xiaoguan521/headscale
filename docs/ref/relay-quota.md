@@ -18,13 +18,15 @@ can also prevent discovery over DERP, so new direct paths are not guaranteed.
 ## Build the container with GitHub Actions
 
 The `Build Headscale DERP container` workflow builds this fork's Headscale with
-its embedded DERP and quota guard. It runs on pushes to `codex/relay-quota` and
-supports manual runs on that branch. It does not use `Dockerfile.derper`, which
+its embedded DERP and quota guard. It runs on pushes to `codex/relay-quota`;
+existing runs can be rerun from Actions. Manual dispatch becomes available once
+the workflow is on the default branch. It does not use `Dockerfile.derper`, which
 builds the original standalone Tailscale relay for integration tests.
 
 The workflow tests configuration and DERP forwarding, builds `linux/amd64` and
-`linux/arm64` with the repository's pinned Go version, and publishes an immutable
-`sha-<commit>` image to `ghcr.io/xiaoguan521/headscale-derp`. A container smoke test
+`linux/arm64` with the repository's pinned Go version, and publishes a
+`sha-<commit>` image tag to `ghcr.io/xiaoguan521/headscale-derp`. Subsequent steps
+use its immutable digest. A container smoke test
 checks the source commit, rejects missing/zero allowances, and starts the server
 with an environment-provided allowance. Only then does `relay-quota` advance.
 
