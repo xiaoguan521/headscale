@@ -426,7 +426,7 @@ func (s *Service) Register(req RegisterRequest) (*AuthResponse, error) {
 		DisplayName: displayName,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("creating headscale user: %w", err)
+		return nil, fmt.Errorf("creating tailnet user: %w", err)
 	}
 
 	acc := Account{
