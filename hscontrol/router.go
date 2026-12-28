@@ -103,6 +103,10 @@ func (h *Headscale) createRouter(
 		r.Post("/bot/issue-key", h.keyIssuerWebhook.ServeHTTP)
 	}
 
+	if h.syremoteHandler != nil {
+		r.Mount("/syremote/api", h.syremoteHandler)
+	}
+
 	if h.cfg.DERP.Server.Enabled {
 		r.HandleFunc(
 			"/derp",

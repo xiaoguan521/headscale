@@ -111,5 +111,9 @@ func Default() types.Config {
 				PollTimeout: 30 * time.Second,
 			},
 		},
+		SyRemote: types.SyRemoteConfig{
+			AssistGrantTTL: 2 * time.Hour,
+			DefaultPlan:    "free",
+		},
 	}
 }

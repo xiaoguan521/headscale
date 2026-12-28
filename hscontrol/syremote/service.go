@@ -1,0 +1,1270 @@
+package syremote
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/juanfont/headscale/hscontrol/types"
+	"gorm.io/gorm"
+	"tailscale.com/types/views"
+)
+
+const (
+	defaultAssistGrantTTL  = 2 * time.Hour
+	defaultEnrollKeyTTL    = 5 * time.Minute
+	maxAssistFailures      = 5
+	assistLockoutDuration  = 2 * time.Minute
+	partnerIDLength        = 9
+	randomCodeLength       = 6
+	maxPartnerIDCollisions = 32
+)
+
+var (
+	usernamePattern  = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{2,31}$`)
+	partnerIDPattern = regexp.MustCompile(`^[0-9]{9}$`)
+)
+
+// APIError is a structured client-facing error returned by Service methods.
+type APIError struct {
+	Status  int
+	Code    string
+	Message string
+}
+
+func (e *APIError) Error() string { return e.Message }
+
+func apiErr(status int, code, msg string) error {
+	return &APIError{Status: status, Code: code, Message: msg}
+}
+
+// Backend bridges the SyRemote service to Headscale's state and change bus.
+type Backend interface {
+	CreateUser(user types.User) (*types.User, error)
+	GetUserByID(id types.UserID) (*types.User, error)
+	GetUserByName(name string) (*types.User, error)
+	ListNodesByUser(id types.UserID) views.Slice[types.NodeView]
+	GetNodeByID(id types.NodeID) (types.NodeView, bool)
+	RenameNode(id types.NodeID, newName string) (types.NodeView, error)
+	DeleteNode(node types.NodeView) error
+	CreatePreAuthKey(userID types.UserID, expiration time.Time, tags []string) (*types.PreAuthKeyNew, error)
+	RefreshAssistPolicy()
+	BaseDomain() string
+	ServerURL() string
+}
+
+// Options configures [Service].
+type Options struct {
+	Secret            []byte
+	AdminToken        string
+	RequireInviteCode bool
+	AssistGrantTTL    time.Duration
+	DefaultPlan       string
+	EnrollTags        []string
+	Now               func() time.Time
+}
+
+// Service implements SyRemote multi-user accounts, device management, and
+// temporary cross-user remote assistance grants.
+type Service struct {
+	db      *gorm.DB
+	backend Backend
+	codec   *tokenCodec
+	opts    Options
+	now     func() time.Time
+
+	grantsMu     sync.RWMutex
+	activeGrants [][2]types.NodeID
+	activeIDs    map[uint64]time.Time
+}
+
+// NewService constructs and migrates a SyRemote [Service].
+func NewService(db *gorm.DB, backend Backend, opts Options) (*Service, error) {
+	if db == nil {
+		return nil, errors.New("syremote: database is nil")
+	}
+
+	if backend == nil {
+		return nil, errors.New("syremote: backend is nil")
+	}
+
+	if len(opts.Secret) == 0 {
+		return nil, errors.New("syremote: token secret is empty")
+	}
+
+	if opts.AssistGrantTTL <= 0 {
+		opts.AssistGrantTTL = defaultAssistGrantTTL
+	}
+
+	if opts.DefaultPlan == "" {
+		opts.DefaultPlan = "free"
+	}
+
+	nowFn := opts.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+
+	s := &Service{
+		db:        db,
+		backend:   backend,
+		codec:     newTokenCodec(opts.Secret),
+		opts:      opts,
+		now:       nowFn,
+		activeIDs: make(map[uint64]time.Time),
+	}
+
+	if err := s.AutoMigrate(); err != nil {
+		return nil, err
+	}
+
+	if err := s.reloadActiveGrants(); err != nil {
+		return nil, err
+	}
+
+	return s, nil
+}
+
+// AutoMigrate creates or updates SyRemote's namespaced tables.
+func (s *Service) AutoMigrate() error {
+	return s.db.AutoMigrate(
+		&Account{},
+		&InviteCode{},
+		&AssistDevice{},
+		&AssistGrant{},
+	)
+}
+
+// ActiveGrantPairs returns a snapshot of currently active bidirectional
+// node-to-node assist pairs for Headscale's policy overlay.
+func (s *Service) ActiveGrantPairs() [][2]types.NodeID {
+	s.grantsMu.RLock()
+	defer s.grantsMu.RUnlock()
+
+	if len(s.activeGrants) == 0 {
+		return nil
+	}
+
+	out := make([][2]types.NodeID, len(s.activeGrants))
+	copy(out, s.activeGrants)
+
+	return out
+}
+
+// SweepExpiredGrants refreshes the in-memory active grant cache if any cached
+// grant has reached its expiration time, triggering a policy refresh when the
+// active set shrinks.
+func (s *Service) SweepExpiredGrants() int {
+	now := s.now()
+
+	s.grantsMu.RLock()
+	expiredCount := 0
+	for _, exp := range s.activeIDs {
+		if !exp.After(now) {
+			expiredCount++
+		}
+	}
+	s.grantsMu.RUnlock()
+
+	if expiredCount == 0 {
+		return 0
+	}
+
+	if err := s.reloadActiveGrants(); err == nil {
+		s.backend.RefreshAssistPolicy()
+	}
+
+	return expiredCount
+}
+
+func (s *Service) reloadActiveGrants() error {
+	now := s.now()
+
+	var rows []AssistGrant
+	err := s.db.Where("revoked_at IS NULL AND expires_at > ?", now).Find(&rows).Error
+	if err != nil {
+		return fmt.Errorf("loading active assist grants: %w", err)
+	}
+
+	pairs := make([][2]types.NodeID, 0, len(rows))
+	ids := make(map[uint64]time.Time, len(rows))
+	for _, r := range rows {
+		pairs = append(pairs, [2]types.NodeID{
+			types.NodeID(r.HelperNodeID),
+			types.NodeID(r.TargetNodeID),
+		})
+		ids[r.ID] = r.ExpiresAt
+	}
+
+	s.grantsMu.Lock()
+	s.activeGrants = pairs
+	s.activeIDs = ids
+	s.grantsMu.Unlock()
+
+	return nil
+}
+
+// --- DTOs ---
+
+type HealthResponse struct {
+	Enabled           bool   `json:"enabled"`
+	RequireInviteCode bool   `json:"requireInviteCode"`
+	Version           string `json:"version"`
+}
+
+type AccountInfo struct {
+	ID              uint   `json:"id"`
+	Username        string `json:"username"`
+	DisplayName     string `json:"displayName"`
+	HeadscaleUserID uint   `json:"headscaleUserId"`
+	Plan            string `json:"plan"`
+	IsAdmin         bool   `json:"isAdmin"`
+	DevicesCount    int    `json:"devicesCount"`
+}
+
+type AuthResponse struct {
+	Token     string      `json:"token"`
+	ExpiresAt time.Time   `json:"expiresAt"`
+	Account   AccountInfo `json:"account"`
+}
+
+type RegisterRequest struct {
+	Username    string `json:"username"`
+	Password    string `json:"password"`
+	DisplayName string `json:"displayName"`
+	InviteCode  string `json:"inviteCode"`
+}
+
+type LoginRequest struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+type BindAccountRequest struct {
+	Username          string `json:"username"`
+	Password          string `json:"password"`
+	DisplayName       string `json:"displayName"`
+	HeadscaleUserName string `json:"headscaleUserName"`
+	Plan              string `json:"plan"`
+	IsAdmin           bool   `json:"isAdmin"`
+}
+
+type CreateInviteCodeRequest struct {
+	MaxUses int `json:"maxUses"`
+	TTLHours int `json:"ttlHours"`
+}
+
+type EnrollResponse struct {
+	LoginServer string    `json:"loginServer"`
+	AuthKey     string    `json:"authKey"`
+	ExpiresAt   time.Time `json:"expiresAt"`
+	Username    string    `json:"username"`
+}
+
+type DeviceInfo struct {
+	ID            uint64     `json:"id"`
+	Hostname      string     `json:"hostname"`
+	GivenName     string     `json:"givenName"`
+	DNSName       string     `json:"dnsName"`
+	NodeKey       string     `json:"nodeKey"`
+	Online        bool       `json:"online"`
+	LastSeen      *time.Time `json:"lastSeen,omitempty"`
+	PartnerID     string     `json:"partnerId,omitempty"`
+	AssistEnabled bool       `json:"assistEnabled"`
+}
+
+type AssistGrantInfo struct {
+	ID              uint64    `json:"id"`
+	Direction       string    `json:"direction"` // "incoming" or "outgoing"
+	HelperNodeID    uint64    `json:"helperNodeId"`
+	TargetNodeID    uint64    `json:"targetNodeId"`
+	PeerName        string    `json:"peerName"`
+	PeerUsername    string    `json:"peerUsername"`
+	PeerPartnerID   string    `json:"peerPartnerId,omitempty"`
+	PeerDNSName     string    `json:"peerDnsName,omitempty"`
+	ExpiresAt       time.Time `json:"expiresAt"`
+	CreatedAt       time.Time `json:"createdAt"`
+}
+
+type AssistSelfResponse struct {
+	NodeID        uint64            `json:"nodeId"`
+	PartnerID     string            `json:"partnerId"`
+	AssistEnabled bool              `json:"assistEnabled"`
+	Code          string            `json:"code"`
+	IsCustomCode  bool              `json:"isCustomCode"`
+	ActiveGrants  []AssistGrantInfo `json:"activeGrants"`
+}
+
+type AssistConfigRequest struct {
+	NodeID        uint64  `json:"nodeId"`
+	NodeKey       string  `json:"nodeKey"`
+	AssistEnabled *bool   `json:"assistEnabled"`
+	RefreshCode   bool    `json:"refreshCode"`
+	CustomCode    *string `json:"customCode"`
+}
+
+type AssistConnectRequest struct {
+	HelperNodeID  uint64 `json:"helperNodeId"`
+	HelperNodeKey string `json:"helperNodeKey"`
+	PartnerID     string `json:"partnerId"`
+	Code          string `json:"code"`
+}
+
+type AssistTargetInfo struct {
+	NodeID    uint64   `json:"nodeId"`
+	Name      string   `json:"name"`
+	GivenName string   `json:"givenName"`
+	DNSName   string   `json:"dnsName"`
+	PartnerID string   `json:"partnerId"`
+	Online    bool     `json:"online"`
+	URLs      []string `json:"urls"`
+}
+
+type AssistConnectResponse struct {
+	GrantID   uint64           `json:"grantId"`
+	ExpiresAt time.Time        `json:"expiresAt"`
+	Target    AssistTargetInfo `json:"target"`
+}
+
+// --- Auth & Account Operations ---
+
+func (s *Service) Health() HealthResponse {
+	return HealthResponse{
+		Enabled:           true,
+		RequireInviteCode: s.opts.RequireInviteCode,
+		Version:           "1",
+	}
+}
+
+func (s *Service) AuthenticateToken(token string) (*Account, error) {
+	claims, err := s.codec.verify(token, s.now())
+	if err != nil {
+		return nil, apiErr(http.StatusUnauthorized, "UNAUTHORIZED", "登录状态已失效，请重新登录")
+	}
+
+	var acc Account
+	if err := s.db.First(&acc, claims.Sub).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, apiErr(http.StatusUnauthorized, "UNAUTHORIZED", "账号不存在或已被删除")
+		}
+
+		return nil, err
+	}
+
+	return &acc, nil
+}
+
+func (s *Service) Register(req RegisterRequest) (*AuthResponse, error) {
+	username := strings.ToLower(strings.TrimSpace(req.Username))
+	if !usernamePattern.MatchString(username) {
+		return nil, apiErr(
+			http.StatusBadRequest,
+			"INVALID_USERNAME",
+			"用户名需为 3-32 位小写字母、数字、下划线或连字符，且以字母或数字开头",
+		)
+	}
+
+	if len(req.Password) < 6 || len(req.Password) > 128 {
+		return nil, apiErr(http.StatusBadRequest, "INVALID_PASSWORD", "密码长度需在 6-128 位之间")
+	}
+
+	displayName := strings.TrimSpace(req.DisplayName)
+	if displayName == "" {
+		displayName = username
+	}
+
+	// Check existing account first.
+	var existing Account
+	if err := s.db.Where("username = ?", username).First(&existing).Error; err == nil {
+		return nil, apiErr(http.StatusConflict, "USERNAME_TAKEN", "该用户名已被注册")
+	}
+
+	// Also reject if Headscale already has a user with the same name to avoid
+	// silently hijacking a pre-existing Headscale user group.
+	if existingHS, err := s.backend.GetUserByName(username); err == nil && existingHS != nil {
+		return nil, apiErr(http.StatusConflict, "USERNAME_TAKEN", "该用户名已被占用")
+	}
+
+	// Validate invite code if required (or if provided).
+	inviteCode := strings.ToUpper(strings.TrimSpace(req.InviteCode))
+	var inviteRow *InviteCode
+	if s.opts.RequireInviteCode || inviteCode != "" {
+		if inviteCode == "" {
+			return nil, apiErr(http.StatusForbidden, "INVITE_REQUIRED", "当前服务器需要邀请码才能注册")
+		}
+
+		var row InviteCode
+		if err := s.db.Where("code = ?", inviteCode).First(&row).Error; err != nil {
+			return nil, apiErr(http.StatusForbidden, "INVALID_INVITE", "邀请码无效")
+		}
+
+		now := s.now()
+		if row.RevokedAt != nil || (row.ExpiresAt != nil && !row.ExpiresAt.After(now)) {
+			return nil, apiErr(http.StatusForbidden, "INVITE_EXPIRED", "邀请码已过期或失效")
+		}
+
+		if row.MaxUses > 0 && row.UsedCount >= row.MaxUses {
+			return nil, apiErr(http.StatusForbidden, "INVITE_EXHAUSTED", "邀请码使用次数已用完")
+		}
+
+		inviteRow = &row
+	}
+
+	passHash, err := hashSecret(req.Password)
+	if err != nil {
+		return nil, fmt.Errorf("hashing password: %w", err)
+	}
+
+	// Create dedicated Headscale User for 1:1 ACL isolation.
+	hsUser, err := s.backend.CreateUser(types.User{
+		Name:        username,
+		DisplayName: displayName,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("creating headscale user: %w", err)
+	}
+
+	acc := Account{
+		Username:        username,
+		DisplayName:     displayName,
+		PasswordHash:    passHash,
+		HeadscaleUserID: hsUser.ID,
+		Plan:            s.opts.DefaultPlan,
+		IsAdmin:         false,
+	}
+
+	err = s.db.Transaction(func(tx *gorm.DB) error {
+		if inviteRow != nil {
+			res := tx.Model(&InviteCode{}).
+				Where("id = ? AND revoked_at IS NULL AND (max_uses = 0 OR used_count < max_uses)", inviteRow.ID).
+				UpdateColumn("used_count", gorm.Expr("used_count + 1"))
+			if res.Error != nil {
+				return res.Error
+			}
+
+			if res.RowsAffected == 0 {
+				return apiErr(http.StatusForbidden, "INVITE_EXHAUSTED", "邀请码使用次数已用完")
+			}
+		}
+
+		return tx.Create(&acc).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return s.issueAuthResponse(&acc)
+}
+
+func (s *Service) Login(req LoginRequest) (*AuthResponse, error) {
+	username := strings.ToLower(strings.TrimSpace(req.Username))
+	if username == "" || req.Password == "" {
+		return nil, apiErr(http.StatusBadRequest, "INVALID_CREDENTIALS", "请输入用户名和密码")
+	}
+
+	var acc Account
+	if err := s.db.Where("username = ?", username).First(&acc).Error; err != nil {
+		return nil, apiErr(http.StatusUnauthorized, "INVALID_CREDENTIALS", "用户名或密码错误")
+	}
+
+	if !verifySecret(acc.PasswordHash, req.Password) {
+		return nil, apiErr(http.StatusUnauthorized, "INVALID_CREDENTIALS", "用户名或密码错误")
+	}
+
+	return s.issueAuthResponse(&acc)
+}
+
+// BindExistingHeadscaleUser lets an administrator attach a SyRemote login
+// account to an already-existing Headscale User (preserving existing devices).
+func (s *Service) BindExistingHeadscaleUser(req BindAccountRequest) (*AccountInfo, error) {
+	username := strings.ToLower(strings.TrimSpace(req.Username))
+	if !usernamePattern.MatchString(username) {
+		return nil, apiErr(http.StatusBadRequest, "INVALID_USERNAME", "无效的用户名格式")
+	}
+
+	if len(req.Password) < 6 || len(req.Password) > 128 {
+		return nil, apiErr(http.StatusBadRequest, "INVALID_PASSWORD", "密码长度需在 6-128 位之间")
+	}
+
+	hsName := strings.TrimSpace(req.HeadscaleUserName)
+	if hsName == "" {
+		hsName = username
+	}
+
+	hsUser, err := s.backend.GetUserByName(hsName)
+	if err != nil || hsUser == nil {
+		return nil, apiErr(http.StatusNotFound, "USER_NOT_FOUND", "指定的 Headscale 用户不存在")
+	}
+
+	passHash, err := hashSecret(req.Password)
+	if err != nil {
+		return nil, err
+	}
+
+	plan := strings.ToLower(strings.TrimSpace(req.Plan))
+	if plan != "pro" && plan != "free" {
+		plan = s.opts.DefaultPlan
+	}
+
+	displayName := strings.TrimSpace(req.DisplayName)
+	if displayName == "" {
+		displayName = hsUser.DisplayName
+	}
+	if displayName == "" {
+		displayName = username
+	}
+
+	var acc Account
+	err = s.db.Where("headscale_user_id = ?", hsUser.ID).First(&acc).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		acc = Account{
+			Username:        username,
+			DisplayName:     displayName,
+			PasswordHash:    passHash,
+			HeadscaleUserID: hsUser.ID,
+			Plan:            plan,
+			IsAdmin:         req.IsAdmin,
+		}
+		if err := s.db.Create(&acc).Error; err != nil {
+			return nil, apiErr(http.StatusConflict, "ACCOUNT_EXISTS", "创建绑定账号失败: "+err.Error())
+		}
+	} else if err != nil {
+		return nil, err
+	} else {
+		acc.Username = username
+		acc.DisplayName = displayName
+		acc.PasswordHash = passHash
+		acc.Plan = plan
+		acc.IsAdmin = req.IsAdmin
+		if err := s.db.Save(&acc).Error; err != nil {
+			return nil, err
+		}
+	}
+
+	info := s.accountInfo(&acc)
+
+	return &info, nil
+}
+
+func (s *Service) CreateInviteCode(createdBy string, req CreateInviteCodeRequest) (*InviteCode, error) {
+	maxUses := req.MaxUses
+	if maxUses <= 0 {
+		maxUses = 1
+	}
+
+	code, err := randomInviteCode()
+	if err != nil {
+		return nil, err
+	}
+
+	var exp *time.Time
+	if req.TTLHours > 0 {
+		t := s.now().Add(time.Duration(req.TTLHours) * time.Hour)
+		exp = &t
+	}
+
+	row := InviteCode{
+		Code:      code,
+		CreatedBy: createdBy,
+		MaxUses:   maxUses,
+		ExpiresAt: exp,
+	}
+
+	if err := s.db.Create(&row).Error; err != nil {
+		return nil, err
+	}
+
+	return &row, nil
+}
+
+func (s *Service) Me(acc *Account) AccountInfo {
+	return s.accountInfo(acc)
+}
+
+func (s *Service) accountInfo(acc *Account) AccountInfo {
+	nodes := s.backend.ListNodesByUser(types.UserID(acc.HeadscaleUserID))
+
+	return AccountInfo{
+		ID:              acc.ID,
+		Username:        acc.Username,
+		DisplayName:     acc.DisplayName,
+		HeadscaleUserID: acc.HeadscaleUserID,
+		Plan:            acc.Plan,
+		IsAdmin:         acc.IsAdmin,
+		DevicesCount:    nodes.Len(),
+	}
+}
+
+func (s *Service) issueAuthResponse(acc *Account) (*AuthResponse, error) {
+	token, exp, err := s.codec.issue(acc, s.now())
+	if err != nil {
+		return nil, err
+	}
+
+	return &AuthResponse{
+		Token:     token,
+		ExpiresAt: exp,
+		Account:   s.accountInfo(acc),
+	}, nil
+}
+
+// --- Device Management ---
+
+func (s *Service) EnrollDevice(acc *Account) (*EnrollResponse, error) {
+	exp := s.now().Add(defaultEnrollKeyTTL)
+	pak, err := s.backend.CreatePreAuthKey(
+		types.UserID(acc.HeadscaleUserID),
+		exp,
+		s.opts.EnrollTags,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("creating enrollment pre-auth key: %w", err)
+	}
+
+	actualExp := exp
+	if pak.Expiration != nil {
+		actualExp = *pak.Expiration
+	}
+
+	return &EnrollResponse{
+		LoginServer: s.backend.ServerURL(),
+		AuthKey:     pak.Key,
+		ExpiresAt:   actualExp,
+		Username:    acc.Username,
+	}, nil
+}
+
+func (s *Service) ListDevices(acc *Account) ([]DeviceInfo, error) {
+	nodes := s.backend.ListNodesByUser(types.UserID(acc.HeadscaleUserID))
+	nodeIDs := make([]uint64, 0, nodes.Len())
+	for _, n := range nodes.All() {
+		nodeIDs = append(nodeIDs, uint64(n.ID()))
+	}
+
+	assistMap := make(map[uint64]AssistDevice, len(nodeIDs))
+	if len(nodeIDs) > 0 {
+		var rows []AssistDevice
+		if err := s.db.Where("node_id IN ?", nodeIDs).Find(&rows).Error; err == nil {
+			for _, r := range rows {
+				assistMap[r.NodeID] = r
+			}
+		}
+	}
+
+	out := make([]DeviceInfo, 0, nodes.Len())
+	for _, n := range nodes.All() {
+		out = append(out, s.nodeToDeviceInfo(n, assistMap[uint64(n.ID())]))
+	}
+
+	return out, nil
+}
+
+func (s *Service) RenameDevice(acc *Account, nodeID uint64, newName string) (*DeviceInfo, error) {
+	node, err := s.resolveOwnedNode(acc, nodeID, "")
+	if err != nil {
+		return nil, err
+	}
+
+	trimmed := strings.TrimSpace(newName)
+	if trimmed == "" {
+		return nil, apiErr(http.StatusBadRequest, "INVALID_NAME", "设备名称不能为空")
+	}
+
+	updated, err := s.backend.RenameNode(node.ID(), trimmed)
+	if err != nil {
+		return nil, apiErr(http.StatusBadRequest, "RENAME_FAILED", "重命名失败: "+err.Error())
+	}
+
+	var assist AssistDevice
+	_ = s.db.Where("node_id = ?", uint64(updated.ID())).First(&assist).Error
+
+	info := s.nodeToDeviceInfo(updated, assist)
+
+	return &info, nil
+}
+
+func (s *Service) DeleteDevice(acc *Account, nodeID uint64) error {
+	node, err := s.resolveOwnedNode(acc, nodeID, "")
+	if err != nil {
+		return err
+	}
+
+	now := s.now()
+	res := s.db.Model(&AssistGrant{}).
+		Where("(helper_node_id = ? OR target_node_id = ?) AND revoked_at IS NULL", nodeID, nodeID).
+		Update("revoked_at", now)
+	_ = s.db.Where("node_id = ?", nodeID).Delete(&AssistDevice{}).Error
+
+	if err := s.backend.DeleteNode(node); err != nil {
+		return fmt.Errorf("deleting device: %w", err)
+	}
+
+	if res.RowsAffected > 0 {
+		_ = s.reloadActiveGrants()
+		s.backend.RefreshAssistPolicy()
+	}
+
+	return nil
+}
+
+// --- Cross-User Remote Assistance ---
+
+func (s *Service) GetAssistSelf(acc *Account, nodeID uint64, nodeKey string) (*AssistSelfResponse, error) {
+	node, err := s.resolveOwnedNode(acc, nodeID, nodeKey)
+	if err != nil {
+		return nil, err
+	}
+
+	dev, plainCode, err := s.ensureAssistDevice(uint64(node.ID()))
+	if err != nil {
+		return nil, err
+	}
+
+	grants, err := s.listGrantsForAccountNode(acc, uint64(node.ID()))
+	if err != nil {
+		return nil, err
+	}
+
+	return &AssistSelfResponse{
+		NodeID:        dev.NodeID,
+		PartnerID:     dev.PartnerID,
+		AssistEnabled: dev.AssistEnabled,
+		Code:          plainCode,
+		IsCustomCode:  dev.IsCustomCode,
+		ActiveGrants:  grants,
+	}, nil
+}
+
+func (s *Service) UpdateAssistConfig(acc *Account, req AssistConfigRequest) (*AssistSelfResponse, error) {
+	node, err := s.resolveOwnedNode(acc, req.NodeID, req.NodeKey)
+	if err != nil {
+		return nil, err
+	}
+
+	dev, plainCode, err := s.ensureAssistDevice(uint64(node.ID()))
+	if err != nil {
+		return nil, err
+	}
+
+	policyDirty := false
+
+	if req.AssistEnabled != nil {
+		prev := dev.AssistEnabled
+		dev.AssistEnabled = *req.AssistEnabled
+		if prev && !dev.AssistEnabled {
+			// Turning OFF assistance revokes all active incoming grants immediately.
+			now := s.now()
+			res := s.db.Model(&AssistGrant{}).
+				Where("target_node_id = ? AND revoked_at IS NULL AND expires_at > ?", dev.NodeID, now).
+				Update("revoked_at", now)
+			if res.RowsAffected > 0 {
+				policyDirty = true
+			}
+		}
+	}
+
+	if req.CustomCode != nil {
+		custom := strings.TrimSpace(*req.CustomCode)
+		if custom == "" {
+			// Empty customCode reverts to random 6-digit code.
+			newCode, err := randomDigits(randomCodeLength, false)
+			if err != nil {
+				return nil, err
+			}
+
+			if err := s.setDeviceCode(dev, newCode, false); err != nil {
+				return nil, err
+			}
+
+			plainCode = newCode
+		} else {
+			if len(custom) < 6 || len(custom) > 16 || strings.ContainsAny(custom, " \t\r\n") {
+				return nil, apiErr(
+					http.StatusBadRequest,
+					"INVALID_CUSTOM_CODE",
+					"自定义验证码需为 6-16 位非空白字符",
+				)
+			}
+
+			if err := s.setDeviceCode(dev, custom, true); err != nil {
+				return nil, err
+			}
+
+			plainCode = custom
+		}
+	} else if req.RefreshCode {
+		newCode, err := randomDigits(randomCodeLength, false)
+		if err != nil {
+			return nil, err
+		}
+
+		if err := s.setDeviceCode(dev, newCode, false); err != nil {
+			return nil, err
+		}
+
+		plainCode = newCode
+	}
+
+	dev.UpdatedAt = s.now()
+	if err := s.db.Save(dev).Error; err != nil {
+		return nil, err
+	}
+
+	if policyDirty {
+		_ = s.reloadActiveGrants()
+		s.backend.RefreshAssistPolicy()
+	}
+
+	grants, err := s.listGrantsForAccountNode(acc, dev.NodeID)
+	if err != nil {
+		return nil, err
+	}
+
+	return &AssistSelfResponse{
+		NodeID:        dev.NodeID,
+		PartnerID:     dev.PartnerID,
+		AssistEnabled: dev.AssistEnabled,
+		Code:          plainCode,
+		IsCustomCode:  dev.IsCustomCode,
+		ActiveGrants:  grants,
+	}, nil
+}
+
+func (s *Service) ConnectAssist(acc *Account, req AssistConnectRequest) (*AssistConnectResponse, error) {
+	helperNode, err := s.resolveOwnedNode(acc, req.HelperNodeID, req.HelperNodeKey)
+	if err != nil {
+		return nil, err
+	}
+
+	partnerID := normalizePartnerID(req.PartnerID)
+	if !partnerIDPattern.MatchString(partnerID) {
+		return nil, apiErr(http.StatusBadRequest, "INVALID_PARTNER_ID", "伙伴 ID 应为 9 位数字")
+	}
+
+	code := strings.TrimSpace(req.Code)
+	if code == "" {
+		return nil, apiErr(http.StatusBadRequest, "EMPTY_CODE", "请输入设备验证码")
+	}
+
+	var targetDev AssistDevice
+	if err := s.db.Where("partner_id = ?", partnerID).First(&targetDev).Error; err != nil {
+		return nil, apiErr(http.StatusNotFound, "PARTNER_NOT_FOUND", "未找到该伙伴 ID 对应的设备")
+	}
+
+	if targetDev.NodeID == uint64(helperNode.ID()) {
+		return nil, apiErr(http.StatusBadRequest, "SELF_CONNECT", "不能对自己发起远程协助")
+	}
+
+	if !targetDev.AssistEnabled {
+		return nil, apiErr(http.StatusForbidden, "ASSIST_DISABLED", "对方设备未开启“允许他人远程协助”")
+	}
+
+	targetNode, ok := s.backend.GetNodeByID(types.NodeID(targetDev.NodeID))
+	if !ok || !targetNode.Valid() {
+		return nil, apiErr(http.StatusNotFound, "TARGET_OFFLINE", "目标设备已离线或不存在")
+	}
+
+	now := s.now()
+	if targetDev.LockedUntil != nil && targetDev.LockedUntil.After(now) {
+		return nil, apiErr(
+			http.StatusTooManyRequests,
+			"CODE_LOCKED",
+			"验证码错误次数过多，请 2 分钟后再试",
+		)
+	}
+
+	if !verifySecret(targetDev.CodeHash, code) {
+		targetDev.FailedAttempts++
+		if targetDev.FailedAttempts >= maxAssistFailures {
+			lockUntil := now.Add(assistLockoutDuration)
+			targetDev.LockedUntil = &lockUntil
+			targetDev.FailedAttempts = 0
+		}
+		targetDev.UpdatedAt = now
+		_ = s.db.Save(&targetDev).Error
+
+		return nil, apiErr(http.StatusUnauthorized, "INVALID_CODE", "验证码错误，请重新输入")
+	}
+
+	// Reset failure counter on valid code.
+	if targetDev.FailedAttempts > 0 || targetDev.LockedUntil != nil {
+		targetDev.FailedAttempts = 0
+		targetDev.LockedUntil = nil
+		targetDev.UpdatedAt = now
+		_ = s.db.Save(&targetDev).Error
+	}
+
+	targetUID := uint(0)
+	if uid, ok := targetNode.UserID().GetOk(); ok {
+		targetUID = uid
+	}
+
+	expiresAt := now.Add(s.opts.AssistGrantTTL)
+
+	// Reuse and extend an existing active grant for the same pair if present.
+	var grant AssistGrant
+	err = s.db.Where(
+		"helper_node_id = ? AND target_node_id = ? AND revoked_at IS NULL AND expires_at > ?",
+		uint64(helperNode.ID()),
+		uint64(targetNode.ID()),
+		now,
+	).First(&grant).Error
+
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		grant = AssistGrant{
+			HelperNodeID: uint64(helperNode.ID()),
+			TargetNodeID: uint64(targetNode.ID()),
+			HelperUserID: acc.HeadscaleUserID,
+			TargetUserID: targetUID,
+			ExpiresAt:    expiresAt,
+		}
+		if err := s.db.Create(&grant).Error; err != nil {
+			return nil, fmt.Errorf("creating assist grant: %w", err)
+		}
+	} else if err != nil {
+		return nil, err
+	} else {
+		grant.ExpiresAt = expiresAt
+		if err := s.db.Save(&grant).Error; err != nil {
+			return nil, err
+		}
+	}
+
+	if err := s.reloadActiveGrants(); err != nil {
+		return nil, err
+	}
+
+	s.backend.RefreshAssistPolicy()
+
+	dnsName := s.nodeDNSName(targetNode)
+	urls := make([]string, 0, 2)
+	if dnsName != "" {
+		urls = append(urls, "https://"+dnsName, "https://"+dnsName+":7443")
+	}
+
+	online := false
+	if v, ok := targetNode.IsOnline().GetOk(); ok {
+		online = v
+	}
+
+	return &AssistConnectResponse{
+		GrantID:   grant.ID,
+		ExpiresAt: grant.ExpiresAt,
+		Target: AssistTargetInfo{
+			NodeID:    uint64(targetNode.ID()),
+			Name:      targetNode.Hostname(),
+			GivenName: targetNode.GivenName(),
+			DNSName:   dnsName,
+			PartnerID: targetDev.PartnerID,
+			Online:    online,
+			URLs:      urls,
+		},
+	}, nil
+}
+
+func (s *Service) ListAssistGrants(acc *Account, nodeID uint64, nodeKey string) ([]AssistGrantInfo, error) {
+	if nodeID > 0 || strings.TrimSpace(nodeKey) != "" {
+		node, err := s.resolveOwnedNode(acc, nodeID, nodeKey)
+		if err != nil {
+			return nil, err
+		}
+
+		return s.listGrantsForAccountNode(acc, uint64(node.ID()))
+	}
+
+	return s.listGrantsForAccountNode(acc, 0)
+}
+
+func (s *Service) RevokeAssistGrant(acc *Account, grantID uint64) error {
+	var grant AssistGrant
+	if err := s.db.First(&grant, grantID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return apiErr(http.StatusNotFound, "GRANT_NOT_FOUND", "协助连接不存在或已结束")
+		}
+
+		return err
+	}
+
+	if grant.HelperUserID != acc.HeadscaleUserID && grant.TargetUserID != acc.HeadscaleUserID {
+		return apiErr(http.StatusForbidden, "FORBIDDEN", "无权断开该协助连接")
+	}
+
+	if grant.RevokedAt != nil {
+		return nil
+	}
+
+	now := s.now()
+	grant.RevokedAt = &now
+	if err := s.db.Save(&grant).Error; err != nil {
+		return err
+	}
+
+	if err := s.reloadActiveGrants(); err != nil {
+		return err
+	}
+
+	s.backend.RefreshAssistPolicy()
+
+	return nil
+}
+
+// --- Internal Helpers ---
+
+func (s *Service) resolveOwnedNode(
+	acc *Account,
+	nodeID uint64,
+	nodeKey string,
+) (types.NodeView, error) {
+	nodes := s.backend.ListNodesByUser(types.UserID(acc.HeadscaleUserID))
+	trimmedKey := strings.TrimSpace(nodeKey)
+
+	for _, n := range nodes.All() {
+		if nodeID > 0 && uint64(n.ID()) == nodeID {
+			return n, nil
+		}
+
+		if trimmedKey != "" && strings.EqualFold(n.NodeKey().String(), trimmedKey) {
+			return n, nil
+		}
+	}
+
+	// If neither nodeID nor nodeKey was provided and the user has only 1 node,
+	// avoid guessing across multiple nodes — return a clear error.
+	return types.NodeView{}, apiErr(
+		http.StatusNotFound,
+		"NODE_NOT_FOUND",
+		"未在当前账号下找到该设备，请先完成入网",
+	)
+}
+
+func (s *Service) ensureAssistDevice(nodeID uint64) (*AssistDevice, string, error) {
+	var dev AssistDevice
+	err := s.db.Where("node_id = ?", nodeID).First(&dev).Error
+	if err == nil {
+		plain, decErr := s.codec.decryptCode(dev.CodeEncrypted)
+		if decErr == nil && plain != "" {
+			return &dev, plain, nil
+		}
+
+		// Secret rotated or legacy row: mint a fresh random code transparently.
+		newCode, genErr := randomDigits(randomCodeLength, false)
+		if genErr != nil {
+			return nil, "", genErr
+		}
+
+		if err := s.setDeviceCode(&dev, newCode, false); err != nil {
+			return nil, "", err
+		}
+
+		dev.UpdatedAt = s.now()
+		if err := s.db.Save(&dev).Error; err != nil {
+			return nil, "", err
+		}
+
+		return &dev, newCode, nil
+	}
+
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, "", err
+	}
+
+	partnerID, err := s.allocateUniquePartnerID()
+	if err != nil {
+		return nil, "", err
+	}
+
+	code, err := randomDigits(randomCodeLength, false)
+	if err != nil {
+		return nil, "", err
+	}
+
+	dev = AssistDevice{
+		NodeID:        nodeID,
+		PartnerID:     partnerID,
+		AssistEnabled: false,
+		UpdatedAt:     s.now(),
+	}
+	if err := s.setDeviceCode(&dev, code, false); err != nil {
+		return nil, "", err
+	}
+
+	if err := s.db.Create(&dev).Error; err != nil {
+		// Handle concurrent creation gracefully by re-reading.
+		var existing AssistDevice
+		if rErr := s.db.Where("node_id = ?", nodeID).First(&existing).Error; rErr == nil {
+			plain, _ := s.codec.decryptCode(existing.CodeEncrypted)
+
+			return &existing, plain, nil
+		}
+
+		return nil, "", err
+	}
+
+	return &dev, code, nil
+}
+
+func (s *Service) setDeviceCode(dev *AssistDevice, plain string, isCustom bool) error {
+	hash, err := hashSecret(plain)
+	if err != nil {
+		return err
+	}
+
+	enc, err := s.codec.encryptCode(plain)
+	if err != nil {
+		return err
+	}
+
+	dev.CodeHash = hash
+	dev.CodeEncrypted = enc
+	dev.IsCustomCode = isCustom
+	dev.FailedAttempts = 0
+	dev.LockedUntil = nil
+
+	return nil
+}
+
+func (s *Service) allocateUniquePartnerID() (string, error) {
+	for range maxPartnerIDCollisions {
+		candidate, err := randomDigits(partnerIDLength, true)
+		if err != nil {
+			return "", err
+		}
+
+		var count int64
+		if err := s.db.Model(&AssistDevice{}).Where("partner_id = ?", candidate).Count(&count).Error; err != nil {
+			return "", err
+		}
+
+		if count == 0 {
+			return candidate, nil
+		}
+	}
+
+	return "", errors.New("exhausted partner ID allocation attempts")
+}
+
+func (s *Service) listGrantsForAccountNode(acc *Account, filterNodeID uint64) ([]AssistGrantInfo, error) {
+	now := s.now()
+	q := s.db.Where("revoked_at IS NULL AND expires_at > ?", now)
+	if filterNodeID > 0 {
+		q = q.Where("(helper_node_id = ? OR target_node_id = ?)", filterNodeID, filterNodeID)
+	} else {
+		q = q.Where("(helper_user_id = ? OR target_user_id = ?)", acc.HeadscaleUserID, acc.HeadscaleUserID)
+	}
+
+	var rows []AssistGrant
+	if err := q.Order("created_at DESC").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+
+	out := make([]AssistGrantInfo, 0, len(rows))
+	for _, g := range rows {
+		direction := "outgoing"
+		peerNodeID := g.TargetNodeID
+		if filterNodeID > 0 {
+			if g.TargetNodeID == filterNodeID {
+				direction = "incoming"
+				peerNodeID = g.HelperNodeID
+			}
+		} else if g.TargetUserID == acc.HeadscaleUserID && g.HelperUserID != acc.HeadscaleUserID {
+			direction = "incoming"
+			peerNodeID = g.HelperNodeID
+		}
+
+		peerName := "设备 #" + strconv.FormatUint(peerNodeID, 10)
+		peerUsername := ""
+		peerDNS := ""
+		if peerNode, ok := s.backend.GetNodeByID(types.NodeID(peerNodeID)); ok && peerNode.Valid() {
+			peerName = peerNode.GivenName()
+			if peerName == "" {
+				peerName = peerNode.Hostname()
+			}
+			peerDNS = s.nodeDNSName(peerNode)
+			if peerNode.User().Valid() {
+				peerUsername = peerNode.User().Name()
+			}
+		}
+
+		var peerAssist AssistDevice
+		peerPartnerID := ""
+		if err := s.db.Where("node_id = ?", peerNodeID).First(&peerAssist).Error; err == nil {
+			peerPartnerID = peerAssist.PartnerID
+		}
+
+		out = append(out, AssistGrantInfo{
+			ID:            g.ID,
+			Direction:     direction,
+			HelperNodeID:  g.HelperNodeID,
+			TargetNodeID:  g.TargetNodeID,
+			PeerName:      peerName,
+			PeerUsername:  peerUsername,
+			PeerPartnerID: peerPartnerID,
+			PeerDNSName:   peerDNS,
+			ExpiresAt:     g.ExpiresAt,
+			CreatedAt:     g.CreatedAt,
+		})
+	}
+
+	return out, nil
+}
+
+func (s *Service) nodeDNSName(n types.NodeView) string {
+	label := strings.TrimSpace(n.GivenName())
+	if label == "" {
+		label = strings.TrimSpace(n.Hostname())
+	}
+
+	base := strings.Trim(strings.TrimSpace(s.backend.BaseDomain()), ".")
+	if label == "" {
+		return ""
+	}
+
+	if base == "" {
+		return label
+	}
+
+	return label + "." + base
+}
+
+func (s *Service) nodeToDeviceInfo(n types.NodeView, assist AssistDevice) DeviceInfo {
+	online := false
+	if v, ok := n.IsOnline().GetOk(); ok {
+		online = v
+	}
+
+	var lastSeen *time.Time
+	if ts, ok := n.LastSeen().GetOk(); ok && !ts.IsZero() {
+		t := ts
+		lastSeen = &t
+	}
+
+	return DeviceInfo{
+		ID:            uint64(n.ID()),
+		Hostname:      n.Hostname(),
+		GivenName:     n.GivenName(),
+		DNSName:       s.nodeDNSName(n),
+		NodeKey:       n.NodeKey().String(),
+		Online:        online,
+		LastSeen:      lastSeen,
+		PartnerID:     assist.PartnerID,
+		AssistEnabled: assist.AssistEnabled,
+	}
+}
+
+func normalizePartnerID(raw string) string {
+	var sb strings.Builder
+	sb.Grow(len(raw))
+
+	for _, r := range raw {
+		if r >= '0' && r <= '9' {
+			sb.WriteRune(r)
+		}
+	}
+
+	return sb.String()
+}

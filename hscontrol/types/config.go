@@ -303,6 +303,11 @@ type Config struct { //nolint:recvcheck // MarshalJSON reads a value, so a Confi
 	// Disabled by default.
 	KeyIssuer KeyIssuerConfig `koanf:"key_issuer"`
 
+	// SyRemote provides multi-user account registration, self-service device
+	// enrollment/management, and temporary cross-user remote assistance grants
+	// under `/syremote/api/*`. Disabled by default.
+	SyRemote SyRemoteConfig `koanf:"syremote"`
+
 	// ConfigDir is where [Config.AbsPath] resolves relative paths: the
 	// configuration file's directory, or the working directory without
 	// one. Set by the loader or from Go; it cannot be set from a file.
@@ -1161,6 +1166,38 @@ type WebhookKeyIssuerConfig struct {
 	// identifiers. Leave empty to allow any requester presented by an
 	// authenticated caller.
 	AllowedRequesters []string `example:"[\"wx:alice\"]" koanf:"allowed_requesters"`
+}
+
+// SyRemoteConfig configures the built-in multi-user account, device
+// management, and cross-user remote assistance API mounted at `/syremote/api`.
+type SyRemoteConfig struct {
+	// Enabled turns on the multi-user and remote assistance HTTP API.
+	Enabled bool `koanf:"enabled"`
+
+	// RequireInviteCode gates new account registration behind single- or
+	// multi-use invite codes created by an administrator.
+	RequireInviteCode bool `koanf:"require_invite_code"`
+
+	// JWTSecret signs account session tokens and encrypts stored assist codes,
+	// inline or as `file:<path>`. Leave empty to derive a stable secret from
+	// the Headscale Noise private key.
+	JWTSecret Secret `example:"\"file:/run/secrets/syremote_jwt_secret\"" json:"-" koanf:"jwt_secret"`
+
+	// AdminToken authorizes administrative endpoints such as invite-code
+	// creation and binding existing Headscale users, inline or as `file:<path>`.
+	AdminToken Secret `example:"\"file:/run/secrets/syremote_admin_token\"" json:"-" koanf:"admin_token"`
+
+	// AssistGrantTTL sets how long each temporary cross-user remote assistance
+	// grant stays active before expiring automatically, between 5m and 24h.
+	AssistGrantTTL time.Duration `example:"\"2h\"" koanf:"assist_grant_ttl"`
+
+	// DefaultPlan sets the initial feature tier assigned to newly registered
+	// accounts (`free` or `pro`).
+	DefaultPlan string `example:"\"free\"" koanf:"default_plan"`
+
+	// EnrollTags attaches optional ACL tags (each starting with `tag:`) to
+	// short-lived enrollment keys minted for logged-in users.
+	EnrollTags []string `example:"[\"tag:relay-metered\"]" koanf:"enroll_tags"`
 }
 
 // BatcherWorkerCount is BatcherWorkers, or [DefaultBatcherWorkers] when unset.

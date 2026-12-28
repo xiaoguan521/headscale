@@ -62,7 +62,7 @@ A secret takes the value itself or `file:<path>` to read it from a file, e.g.
 - Whitespace around the content of the file is trimmed, an empty file is an error.
 - `headscale generate config --running` and `/debug/config` show a literal secret as `<redacted>`.
 
-The secrets are [`database.postgres.pass`](#database.postgres.pass), [`oidc.client_secret`](#oidc.client_secret), [`cli.api_key`](#cli.api_key), [`key_issuer.telegram.bot_token`](#key_issuer.telegram.bot_token), [`key_issuer.telegram.relay_token`](#key_issuer.telegram.relay_token), [`key_issuer.webhook.token`](#key_issuer.webhook.token) and every setting of [`dns.challenge.provider`](#dns.challenge.provider), where a non-string one, such as acme-dns `config`, is the JSON in the file.
+The secrets are [`database.postgres.pass`](#database.postgres.pass), [`oidc.client_secret`](#oidc.client_secret), [`cli.api_key`](#cli.api_key), [`key_issuer.telegram.bot_token`](#key_issuer.telegram.bot_token), [`key_issuer.telegram.relay_token`](#key_issuer.telegram.relay_token), [`key_issuer.webhook.token`](#key_issuer.webhook.token), [`syremote.jwt_secret`](#syremote.jwt_secret), [`syremote.admin_token`](#syremote.admin_token) and every setting of [`dns.challenge.provider`](#dns.challenge.provider), where a non-string one, such as acme-dns `config`, is the JSON in the file.
 
 On NixOS, load the secret as a systemd credential to keep it out of the Nix store:
 
@@ -4464,6 +4464,217 @@ Restricts webhook issuance to listed requester identifiers. Leave empty to allow
     ```nix
     services.headscale.settings.key_issuer.webhook.allowed_requesters = [
       "wx:alice"
+    ];
+    ```
+
+## `syremote` { #syremote data-toc-label="syremote" }
+
+Provides multi-user account registration, self-service device enrollment/management, and temporary cross-user remote assistance grants under `/syremote/api/*`. Disabled by default.
+
+??? example "All `syremote` keys and defaults"
+
+    ```yaml
+    syremote:
+      enabled: false
+      require_invite_code: false
+      jwt_secret: ""
+      admin_token: ""
+      assist_grant_ttl: 2h
+      default_plan: free
+      enroll_tags: []
+    ```
+
+### `syremote.enabled` { #syremote.enabled data-toc-label="enabled" }
+
+- **Type:** [boolean](#type-boolean)
+- **Default:** `false`
+- **Env:** `HEADSCALE_SYREMOTE_ENABLED`
+
+Turns on the multi-user and remote assistance HTTP API.
+
+=== "YAML"
+
+    ```yaml
+    syremote:
+      enabled: true
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_SYREMOTE_ENABLED=true
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.syremote.enabled = true;
+    ```
+
+### `syremote.require_invite_code` { #syremote.require_invite_code data-toc-label="require_invite_code" }
+
+- **Type:** [boolean](#type-boolean)
+- **Default:** `false`
+- **Env:** `HEADSCALE_SYREMOTE_REQUIRE_INVITE_CODE`
+
+Gates new account registration behind single- or multi-use invite codes created by an administrator.
+
+=== "YAML"
+
+    ```yaml
+    syremote:
+      require_invite_code: true
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_SYREMOTE_REQUIRE_INVITE_CODE=true
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.syremote.require_invite_code = true;
+    ```
+
+### `syremote.jwt_secret` { #syremote.jwt_secret data-toc-label="jwt_secret" }
+
+- **Type:** [secret](#secrets)
+- **Default:** `""`
+- **Env:** `HEADSCALE_SYREMOTE_JWT_SECRET`
+
+Signs account session tokens and encrypts stored assist codes, inline or as `file:<path>`. Leave empty to derive a stable secret from the Headscale Noise private key.
+
+=== "YAML"
+
+    ```yaml
+    syremote:
+      jwt_secret: file:/run/secrets/syremote_jwt_secret
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_SYREMOTE_JWT_SECRET=file:/run/secrets/syremote_jwt_secret
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.syremote.jwt_secret = "file:\${CREDENTIALS_DIRECTORY}/syremote_jwt_secret";
+    systemd.services.headscale.serviceConfig.LoadCredential = [ "syremote_jwt_secret:/run/secrets/syremote_jwt_secret" ];
+    ```
+
+### `syremote.admin_token` { #syremote.admin_token data-toc-label="admin_token" }
+
+- **Type:** [secret](#secrets)
+- **Default:** `""`
+- **Env:** `HEADSCALE_SYREMOTE_ADMIN_TOKEN`
+
+Authorizes administrative endpoints such as invite-code creation and binding existing Headscale users, inline or as `file:<path>`.
+
+=== "YAML"
+
+    ```yaml
+    syremote:
+      admin_token: file:/run/secrets/syremote_admin_token
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_SYREMOTE_ADMIN_TOKEN=file:/run/secrets/syremote_admin_token
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.syremote.admin_token = "file:\${CREDENTIALS_DIRECTORY}/syremote_admin_token";
+    systemd.services.headscale.serviceConfig.LoadCredential = [ "syremote_admin_token:/run/secrets/syremote_admin_token" ];
+    ```
+
+### `syremote.assist_grant_ttl` { #syremote.assist_grant_ttl data-toc-label="assist_grant_ttl" }
+
+- **Type:** [duration](#type-duration)
+- **Default:** `2h`
+- **Env:** `HEADSCALE_SYREMOTE_ASSIST_GRANT_TTL`
+
+Sets how long each temporary cross-user remote assistance grant stays active before expiring automatically, between 5m and 24h.
+
+=== "YAML"
+
+    ```yaml
+    syremote:
+      assist_grant_ttl: 2h
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_SYREMOTE_ASSIST_GRANT_TTL=2h
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.syremote.assist_grant_ttl = "2h";
+    ```
+
+### `syremote.default_plan` { #syremote.default_plan data-toc-label="default_plan" }
+
+- **Type:** [string](#type-string)
+- **Default:** `free`
+- **Env:** `HEADSCALE_SYREMOTE_DEFAULT_PLAN`
+
+Sets the initial feature tier assigned to newly registered accounts (`free` or `pro`).
+
+=== "YAML"
+
+    ```yaml
+    syremote:
+      default_plan: free
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_SYREMOTE_DEFAULT_PLAN=free
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.syremote.default_plan = "free";
+    ```
+
+### `syremote.enroll_tags` { #syremote.enroll_tags data-toc-label="enroll_tags" }
+
+- **Type:** [list of strings](#type-list)
+- **Default:** `[]`
+- **Env:** `HEADSCALE_SYREMOTE_ENROLL_TAGS` ([space-separated or JSON array](#env))
+
+Attaches optional ACL tags (each starting with `tag:`) to short-lived enrollment keys minted for logged-in users.
+
+=== "YAML"
+
+    ```yaml
+    syremote:
+      enroll_tags:
+        - tag:relay-metered
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_SYREMOTE_ENROLL_TAGS='["tag:relay-metered"]'
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.syremote.enroll_tags = [
+      "tag:relay-metered"
     ];
     ```
 

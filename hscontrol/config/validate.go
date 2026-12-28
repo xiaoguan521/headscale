@@ -302,6 +302,7 @@ func Validate(c *types.Config) error {
 	}
 
 	validateKeyIssuer(c, v)
+	validateSyRemote(c, v)
 
 	return v.Err()
 }
@@ -1648,4 +1649,46 @@ func keepSecret(_, value string) (string, error) {
 	}
 
 	return value, nil
+}
+
+func validateSyRemote(c *types.Config, v *configValidator) {
+	sr := c.SyRemote
+	if !sr.Enabled {
+		return
+	}
+
+	add := func(reason, hint string) {
+		v.Add(&types.ConfigError{
+			Reason: reason,
+			Hint:   hint,
+		})
+	}
+
+	const (
+		minAssistTTL = 5 * time.Minute
+		maxAssistTTL = 24 * time.Hour
+	)
+
+	if sr.AssistGrantTTL != 0 && (sr.AssistGrantTTL < minAssistTTL || sr.AssistGrantTTL > maxAssistTTL) {
+		add(
+			"syremote.assist_grant_ttl must be between 5m and 24h",
+			`set syremote.assist_grant_ttl to a bounded duration such as "2h"`,
+		)
+	}
+
+	if sr.DefaultPlan != "" && sr.DefaultPlan != "free" && sr.DefaultPlan != "pro" {
+		add(
+			"syremote.default_plan must be \"free\" or \"pro\"",
+			`set syremote.default_plan to "free" or "pro"`,
+		)
+	}
+
+	for _, tag := range sr.EnrollTags {
+		if !strings.HasPrefix(tag, "tag:") || len(tag) <= len("tag:") {
+			add(
+				"syremote.enroll_tags must contain tag: names",
+				`prefix each tag with "tag:", e.g. "tag:relay-metered"`,
+			)
+		}
+	}
 }

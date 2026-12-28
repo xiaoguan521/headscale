@@ -23,6 +23,7 @@ import (
 	"github.com/juanfont/headscale/hscontrol/keyissuer"
 	"github.com/juanfont/headscale/hscontrol/mapper"
 	"github.com/juanfont/headscale/hscontrol/state"
+	"github.com/juanfont/headscale/hscontrol/syremote"
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/juanfont/headscale/hscontrol/types/change"
 	"github.com/juanfont/headscale/hscontrol/util"
@@ -76,6 +77,8 @@ type Headscale struct {
 	keyIssuer         *keyissuer.Service
 	keyIssuerWebhook  *keyissuer.WebhookHandler
 	keyIssuerTelegram *keyissuer.TelegramBot
+	syremoteSvc       *syremote.Service
+	syremoteHandler   *syremote.Handler
 	cfg               *types.Config
 	state             *state.State
 	noisePrivateKey   *key.MachinePrivate
@@ -293,6 +296,13 @@ func NewHeadscale(ctx context.Context, cfg *types.Config) (_ *Headscale, err err
 
 	if cfg.KeyIssuer.Enabled {
 		err = app.initKeyIssuer()
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if cfg.SyRemote.Enabled {
+		err = app.initSyRemote()
 		if err != nil {
 			return nil, err
 		}

@@ -735,3 +735,36 @@ key_issuer:
     # Restricts webhook issuance to listed requester identifiers. Leave empty to
     # allow any requester presented by an authenticated caller.
     allowed_requesters: []
+
+# Provides multi-user account registration, self-service device
+# enrollment/management, and temporary cross-user remote assistance grants under
+# `/syremote/api/*`. Disabled by default.
+syremote:
+
+  # Turns on the multi-user and remote assistance HTTP API.
+  enabled: false
+
+  # Gates new account registration behind single- or multi-use invite codes
+  # created by an administrator.
+  require_invite_code: false
+
+  # Signs account session tokens and encrypts stored assist codes, inline or as
+  # `file:<path>`. Leave empty to derive a stable secret from the Headscale
+  # Noise private key.
+  jwt_secret: ""
+
+  # Authorizes administrative endpoints such as invite-code creation and binding
+  # existing Headscale users, inline or as `file:<path>`.
+  admin_token: ""
+
+  # Sets how long each temporary cross-user remote assistance grant stays active
+  # before expiring automatically, between 5m and 24h.
+  assist_grant_ttl: 2h
+
+  # Sets the initial feature tier assigned to newly registered accounts (`free`
+  # or `pro`).
+  default_plan: free
+
+  # Attaches optional ACL tags (each starting with `tag:`) to short-lived
+  # enrollment keys minted for logged-in users.
+  enroll_tags: []

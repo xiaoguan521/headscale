@@ -1325,4 +1325,68 @@ in
       };
     };
   };
+  syremote = {
+    enabled = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Turns on the multi-user and remote assistance HTTP API.
+      '';
+      example = true;
+    };
+    require_invite_code = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Gates new account registration behind single- or multi-use invite codes created by an administrator.
+      '';
+      example = true;
+    };
+    jwt_secret = lib.mkOption {
+      type = t.secretFile;
+      default = "";
+      description = ''
+        Signs account session tokens and encrypts stored assist codes, inline or as `file:<path>`. Leave empty to derive a stable secret from the Headscale Noise private key.
+
+        On NixOS, the value must be `""` or `file:<path>`: load the secret as a systemd credential with `systemd.services.headscale.serviceConfig.LoadCredential = [ "syremote_jwt_secret:/run/secrets/syremote_jwt_secret" ];` and set this option to `"file:\''${CREDENTIALS_DIRECTORY}/syremote_jwt_secret"`.
+      '';
+      example = "file:/run/secrets/syremote_jwt_secret";
+    };
+    admin_token = lib.mkOption {
+      type = t.secretFile;
+      default = "";
+      description = ''
+        Authorizes administrative endpoints such as invite-code creation and binding existing Headscale users, inline or as `file:<path>`.
+
+        On NixOS, the value must be `""` or `file:<path>`: load the secret as a systemd credential with `systemd.services.headscale.serviceConfig.LoadCredential = [ "syremote_admin_token:/run/secrets/syremote_admin_token" ];` and set this option to `"file:\''${CREDENTIALS_DIRECTORY}/syremote_admin_token"`.
+      '';
+      example = "file:/run/secrets/syremote_admin_token";
+    };
+    assist_grant_ttl = lib.mkOption {
+      type = t.duration;
+      default = "2h";
+      description = ''
+        Sets how long each temporary cross-user remote assistance grant stays active before expiring automatically, between 5m and 24h.
+      '';
+      example = "2h";
+    };
+    default_plan = lib.mkOption {
+      type = lib.types.str;
+      default = "free";
+      description = ''
+        Sets the initial feature tier assigned to newly registered accounts (`free` or `pro`).
+      '';
+      example = "free";
+    };
+    enroll_tags = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = ''
+        Attaches optional ACL tags (each starting with `tag:`) to short-lived enrollment keys minted for logged-in users.
+      '';
+      example = [
+        "tag:relay-metered"
+      ];
+    };
+  };
 }

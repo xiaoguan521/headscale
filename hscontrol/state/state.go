@@ -244,7 +244,8 @@ type State struct {
 	derpMu        sync.Mutex
 	configDERPMap *tailcfg.DERPMap
 	// polMan handles policy evaluation and management
-	polMan policy.PolicyManager
+	polMan        policy.PolicyManager
+	assistOverlay *assistPolicyOverlay
 
 	// policyMu makes storing, loading and installing a policy one step, so
 	// policies land in the database in the order they are installed: a
@@ -659,6 +660,9 @@ func NewState(ctx context.Context, cfg *types.Config) (_ *State, err error) {
 		return nil, fmt.Errorf("initializing policy manager: %w", err)
 	}
 
+	assistOverlay := newAssistPolicyOverlay(polMan, nodes.ViewSlice())
+	polMan = assistOverlay
+
 	batchSize := cmp.Or(cfg.Tuning.NodeStoreBatchSize, defaults.NodeStoreBatchSize)
 
 	batchTimeout := cmp.Or(
@@ -680,6 +684,7 @@ func NewState(ctx context.Context, cfg *types.Config) (_ *State, err error) {
 		db:                  db,
 		ipAlloc:             ipAlloc,
 		polMan:              polMan,
+		assistOverlay:       assistOverlay,
 		authCacheMaxEntries: cacheMaxEntries,
 		authCacheExpiration: cacheExpiration,
 		nodeStore:           nodeStore,

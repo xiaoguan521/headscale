@@ -193,6 +193,9 @@ func (h *Headscale) Serve(ctx context.Context) (err error) {
 	stopKeyIssuer := h.startKeyIssuer(ctx)
 	defer stopKeyIssuer()
 
+	stopSyRemote := h.startSyRemote(ctx)
+	defer stopSyRemote()
+
 	stopDERP, err := h.startDERP(ctx, errorGroup)
 	if err != nil {
 		return err

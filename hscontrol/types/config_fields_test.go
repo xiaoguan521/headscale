@@ -178,6 +178,13 @@ func TestConfigFields(t *testing.T) {
 		"key_issuer.webhook.enabled",
 		"key_issuer.webhook.token",
 		"key_issuer.webhook.allowed_requesters",
+		"syremote.enabled",
+		"syremote.require_invite_code",
+		"syremote.jwt_secret",
+		"syremote.admin_token",
+		"syremote.assist_grant_ttl",
+		"syremote.default_plan",
+		"syremote.enroll_tags",
 	}
 	// dns.extra_records is a list, a leaf like any other.
 	wantOpen := []string{
@@ -279,6 +286,7 @@ func TestConfigTree(t *testing.T) {
 		"key_issuer",
 		"key_issuer.telegram",
 		"key_issuer.webhook",
+		"syremote",
 	}
 
 	var cfg Config
