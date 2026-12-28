@@ -1368,7 +1368,7 @@ in
       description = ''
         Sets how long each temporary cross-user remote assistance grant stays active before expiring automatically, between 5m and 24h.
       '';
-      example = "2h";
+      example = "1h";
     };
     default_plan = lib.mkOption {
       type = lib.types.str;
@@ -1376,7 +1376,7 @@ in
       description = ''
         Sets the initial feature tier assigned to newly registered accounts (`free` or `pro`).
       '';
-      example = "free";
+      example = "pro";
     };
     enroll_tags = lib.mkOption {
       type = lib.types.listOf lib.types.str;

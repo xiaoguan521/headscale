@@ -4606,19 +4606,19 @@ Sets how long each temporary cross-user remote assistance grant stays active bef
 
     ```yaml
     syremote:
-      assist_grant_ttl: 2h
+      assist_grant_ttl: 1h
     ```
 
 === "Environment"
 
     ```shell
-    export HEADSCALE_SYREMOTE_ASSIST_GRANT_TTL=2h
+    export HEADSCALE_SYREMOTE_ASSIST_GRANT_TTL=1h
     ```
 
 === "NixOS"
 
     ```nix
-    services.headscale.settings.syremote.assist_grant_ttl = "2h";
+    services.headscale.settings.syremote.assist_grant_ttl = "1h";
     ```
 
 ### `syremote.default_plan` { #syremote.default_plan data-toc-label="default_plan" }
@@ -4633,19 +4633,19 @@ Sets the initial feature tier assigned to newly registered accounts (`free` or `
 
     ```yaml
     syremote:
-      default_plan: free
+      default_plan: pro
     ```
 
 === "Environment"
 
     ```shell
-    export HEADSCALE_SYREMOTE_DEFAULT_PLAN=free
+    export HEADSCALE_SYREMOTE_DEFAULT_PLAN=pro
     ```
 
 === "NixOS"
 
     ```nix
-    services.headscale.settings.syremote.default_plan = "free";
+    services.headscale.settings.syremote.default_plan = "pro";
     ```
 
 ### `syremote.enroll_tags` { #syremote.enroll_tags data-toc-label="enroll_tags" }

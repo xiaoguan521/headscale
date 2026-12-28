@@ -1189,11 +1189,11 @@ type SyRemoteConfig struct {
 
 	// AssistGrantTTL sets how long each temporary cross-user remote assistance
 	// grant stays active before expiring automatically, between 5m and 24h.
-	AssistGrantTTL time.Duration `example:"\"2h\"" koanf:"assist_grant_ttl"`
+	AssistGrantTTL time.Duration `example:"\"1h\"" koanf:"assist_grant_ttl"`
 
 	// DefaultPlan sets the initial feature tier assigned to newly registered
 	// accounts (`free` or `pro`).
-	DefaultPlan string `example:"\"free\"" koanf:"default_plan"`
+	DefaultPlan string `example:"\"pro\"" koanf:"default_plan"`
 
 	// EnrollTags attaches optional ACL tags (each starting with `tag:`) to
 	// short-lived enrollment keys minted for logged-in users.
