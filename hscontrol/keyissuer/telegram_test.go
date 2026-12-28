@@ -3,6 +3,7 @@ package keyissuer
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -12,12 +13,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+//nolint:gosmopolitan // Tests intentional Chinese Telegram bot replies.
 func TestTelegramBotEndToEnd(t *testing.T) {
 	t.Parallel()
 
 	var (
 		mu          sync.Mutex
 		sent        []tgSendMessageReq
+		decodeErr   error
+		encodeErr   error
 		updatesSent bool
 	)
 
@@ -33,7 +37,7 @@ func TestTelegramBotEndToEnd(t *testing.T) {
 				updatesSent = true
 				mu.Unlock()
 
-				_ = json.NewEncoder(w).Encode(tgGetUpdatesResp{
+				err := json.NewEncoder(w).Encode(tgGetUpdatesResp{
 					OK: true,
 					Result: []tgUpdate{
 						{
@@ -65,6 +69,11 @@ func TestTelegramBotEndToEnd(t *testing.T) {
 						},
 					},
 				})
+				if err != nil {
+					mu.Lock()
+					encodeErr = err
+					mu.Unlock()
+				}
 
 				return
 			}
@@ -75,14 +84,25 @@ func TestTelegramBotEndToEnd(t *testing.T) {
 
 		case "/botsecret-token/sendMessage":
 			var req tgSendMessageReq
-			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+
+			err := json.NewDecoder(r.Body).Decode(&req)
 
 			mu.Lock()
+
+			if err != nil && decodeErr == nil {
+				decodeErr = err
+			}
+
 			sent = append(sent, req)
 			count := len(sent)
+
 			mu.Unlock()
 
-			_ = json.NewEncoder(w).Encode(tgAPIResp{OK: true})
+			if encErr := json.NewEncoder(w).Encode(tgAPIResp{OK: true}); encErr != nil {
+				mu.Lock()
+				encodeErr = encErr
+				mu.Unlock()
+			}
 
 			if count == 3 {
 				close(allReplied)
@@ -115,8 +135,10 @@ func TestTelegramBotEndToEnd(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
+
 	go func() {
 		defer close(done)
+
 		bot.Run(ctx)
 	}()
 
@@ -131,6 +153,9 @@ func TestTelegramBotEndToEnd(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
+
+	require.NoError(t, decodeErr)
+	require.NoError(t, encodeErr)
 	require.Len(t, sent, 3)
 
 	// 1st message: stranger rejected with their user ID shown for admin setup.
@@ -141,7 +166,11 @@ func TestTelegramBotEndToEnd(t *testing.T) {
 
 	// 2nd message: allowed owner receives SyRemote invite URL and one-time key.
 	require.Equal(t, int64(12345), sent[1].ChatID)
-	require.Contains(t, sent[1].Text, "https://tail.201807.xyz?hostname=home-pc&key=hskey-auth-test-1")
+	require.Contains(
+		t,
+		sent[1].Text,
+		"https://tail.201807.xyz?hostname=home-pc&key=hskey-auth-test-1",
+	)
 	require.Contains(t, sent[1].Text, "hskey-auth-test-1")
 	require.Contains(t, sent[1].Text, "tag:relay-metered")
 
@@ -154,18 +183,16 @@ func TestTelegramSanitizeErrorRedactsToken(t *testing.T) {
 	t.Parallel()
 
 	bot := &TelegramBot{token: "123456:SUPER_SECRET_BOT_TOKEN"}
-	sanitized := bot.sanitizeError(
-		context.DeadlineExceeded,
-	)
+	sanitized := bot.sanitizeError(context.DeadlineExceeded)
 	require.Equal(t, context.DeadlineExceeded.Error(), sanitized)
 
-	errWithURL := &json.SyntaxError{}
-	_ = errWithURL
-	require.NotContains(
-		t,
-		bot.sanitizeError(
-			http.ErrHandlerTimeout,
-		),
-		"SUPER_SECRET_BOT_TOKEN",
+	errWithToken := fmt.Errorf(
+		"Post https://api.telegram.org/bot%s/getUpdates: %w",
+		bot.token,
+		context.DeadlineExceeded,
 	)
+	redacted := bot.sanitizeError(errWithToken)
+
+	require.NotContains(t, redacted, "SUPER_SECRET_BOT_TOKEN")
+	require.Contains(t, redacted, "<redacted>")
 }

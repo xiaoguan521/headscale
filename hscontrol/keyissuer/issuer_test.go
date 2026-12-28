@@ -4,12 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/require"
 )
+
+var errFakeDBLocked = errors.New("db locked")
 
 type fakeBackend struct {
 	mu      sync.Mutex
@@ -73,7 +77,11 @@ func TestServiceIssueRateLimitsAndInviteURL(t *testing.T) {
 	require.Equal(t, "hskey-auth-test-1", k1.Key)
 	require.False(t, k1.Reusable)
 	require.Equal(t, "https://tail.201807.xyz", k1.LoginServer)
-	require.Equal(t, "https://tail.201807.xyz?hostname=office-pc&key=hskey-auth-test-1", k1.InviteURL)
+	require.Equal(
+		t,
+		"https://tail.201807.xyz?hostname=office-pc&key=hskey-auth-test-1",
+		k1.InviteURL,
+	)
 	require.Equal(t, "office-pc", k1.Hostname)
 	require.Equal(t, []string{"tag:relay-metered"}, k1.Tags)
 	require.Equal(t, 1, k1.RemainingToday)
@@ -84,7 +92,9 @@ func TestServiceIssueRateLimitsAndInviteURL(t *testing.T) {
 		Channel:   "telegram",
 		Requester: "1001",
 	})
+
 	var rlErr *RateLimitError
+
 	require.ErrorAs(t, err, &rlErr)
 	require.Equal(t, "cooldown", rlErr.Kind)
 
@@ -132,7 +142,7 @@ func TestServiceIssueRateLimitsAndInviteURL(t *testing.T) {
 func TestServiceValidationAndBackendFailureRollback(t *testing.T) {
 	t.Parallel()
 
-	backend := &fakeBackend{failErr: errors.New("db locked")}
+	backend := &fakeBackend{failErr: errFakeDBLocked}
 	svc, err := NewService(backend, Options{
 		ServerURL:  "https://tail.201807.xyz",
 		User:       "default",
@@ -175,4 +185,13 @@ func TestServiceValidationAndBackendFailureRollback(t *testing.T) {
 		Requester: "alice",
 	})
 	require.NoError(t, err)
+}
+
+func TestTruncateAuditNoteUTF8Safe(t *testing.T) {
+	t.Parallel()
+
+	longNote := strings.Repeat("测", 150) //nolint:gosmopolitan // UTF-8 rune truncation test.
+	got := truncateAuditNote(longNote)
+	require.True(t, utf8.ValidString(got))
+	require.Equal(t, 120, utf8.RuneCountInString(got))
 }

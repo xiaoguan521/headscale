@@ -137,6 +137,7 @@ func (h *WebhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var requestedTTL time.Duration
+
 	switch {
 	case strings.TrimSpace(payload.TTL) != "":
 		d, err := time.ParseDuration(strings.TrimSpace(payload.TTL))
@@ -204,7 +205,8 @@ func (h *WebhookHandler) authorized(r *http.Request) bool {
 	provided := strings.TrimSpace(r.Header.Get("X-Issuer-Token"))
 	if provided == "" {
 		authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
-		if len(authHeader) > len("Bearer ") && strings.EqualFold(authHeader[:len("Bearer ")], "Bearer ") {
+		if len(authHeader) > len("Bearer ") &&
+			strings.EqualFold(authHeader[:len("Bearer ")], "Bearer ") {
 			provided = strings.TrimSpace(authHeader[len("Bearer "):])
 		}
 	}
@@ -217,7 +219,14 @@ func (h *WebhookHandler) authorized(r *http.Request) bool {
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+
+		return
+	}
+
 	w.WriteHeader(status)
 
-	_ = json.NewEncoder(w).Encode(payload)
+	_, _ = w.Write(append(raw, '\n'))
 }

@@ -20,6 +20,11 @@ const (
 	maxTelegramRespBytes   = 2 * 1024 * 1024
 )
 
+var (
+	errTelegramAPIFailed  = errors.New("telegram API returned ok=false")
+	errTelegramHTTPStatus = errors.New("telegram API returned non-2xx HTTP status")
+)
+
 // TelegramConfig configures the built-in Telegram long-polling bot.
 type TelegramConfig struct {
 	BotToken       string
@@ -152,6 +157,7 @@ func (b *TelegramBot) Run(ctx context.Context) {
 		Msg("started telegram key issuer long-polling loop")
 
 	var offset int64
+
 	backoff := 2 * time.Second
 
 	for {
@@ -197,6 +203,7 @@ func (b *TelegramBot) Run(ctx context.Context) {
 	}
 }
 
+//nolint:gosmopolitan // Intentional Chinese Telegram bot replies.
 func (b *TelegramBot) handleMessage(ctx context.Context, msg *tgMessage) {
 	if msg == nil || msg.From == nil {
 		return
@@ -234,21 +241,29 @@ func (b *TelegramBot) handleMessage(ctx context.Context, msg *tgMessage) {
 
 	switch cmd {
 	case "/start", "/help":
-		b.reply(ctx, chatID, msg.MessageID,
-			"SyRemote / Headscale 一次性授权 Key 机器人\n\n"+
-				"可用命令：\n"+
-				"/key [设备名] — 生成一个一次性短期入网链接（可粘贴到 SyRemote）\n"+
-				"/quota — 查看当前 24 小时剩余签发额度\n"+
-				"/help — 显示此帮助\n\n"+
-				fmt.Sprintf("当前 User ID: %d", userID),
-		)
+		helpText := "SyRemote / Headscale 一次性授权 Key 机器人\n\n" +
+			"可用命令：\n" +
+			"/key [设备名] — 生成一个一次性短期入网链接（可粘贴到 SyRemote）\n" +
+			"/quota — 查看当前 24 小时剩余签发额度\n" +
+			"/help — 显示此帮助\n\n" +
+			fmt.Sprintf("当前 User ID: %d", userID)
+		b.reply(ctx, chatID, msg.MessageID, helpText)
 
 	case "/quota":
 		q := b.service.Quota("telegram", requester)
+
 		var sb strings.Builder
+
 		sb.WriteString("当前签发配额状态：\n")
+
 		if q.DailyLimit > 0 {
-			fmt.Fprintf(&sb, "- 24小时额度：已用 %d / %d（剩余 %d）\n", q.UsedToday, q.DailyLimit, q.RemainingToday)
+			fmt.Fprintf(
+				&sb,
+				"- 24小时额度：已用 %d / %d（剩余 %d）\n",
+				q.UsedToday,
+				q.DailyLimit,
+				q.RemainingToday,
+			)
 		} else {
 			fmt.Fprintf(&sb, "- 24小时额度：不限（24小时内已签发 %d 次）\n", q.UsedToday)
 		}
@@ -260,6 +275,7 @@ func (b *TelegramBot) handleMessage(ctx context.Context, msg *tgMessage) {
 		}
 
 		fmt.Fprintf(&sb, "- 默认有效期：%s\n", q.DefaultTTL)
+
 		if len(q.Tags) > 0 {
 			fmt.Fprintf(&sb, "- 附加标签：%s\n", strings.Join(q.Tags, ", "))
 		}
@@ -281,7 +297,12 @@ func (b *TelegramBot) handleMessage(ctx context.Context, msg *tgMessage) {
 			}
 
 			if errors.Is(err, ErrInvalidHostname) {
-				b.reply(ctx, chatID, msg.MessageID, "设备名格式无效：仅支持 1-63 位小写字母、数字和连字符（不能以连字符开头或结尾）。\n示例：/key office-pc")
+				b.reply(
+					ctx,
+					chatID,
+					msg.MessageID,
+					"设备名格式无效：仅支持 1-63 位小写字母、数字和连字符（不能以连字符开头或结尾）。\n示例：/key office-pc",
+				)
 
 				return
 			}
@@ -292,10 +313,17 @@ func (b *TelegramBot) handleMessage(ctx context.Context, msg *tgMessage) {
 		}
 
 		var sb strings.Builder
+
 		sb.WriteString("已生成一次性短期入网凭证（仅可使用一次）：\n\n")
 		fmt.Fprintf(&sb, "SyRemote 入网链接（直接复制粘贴）：\n%s\n\n", issued.InviteURL)
 		fmt.Fprintf(&sb, "Auth Key：\n%s\n\n", issued.Key)
-		fmt.Fprintf(&sb, "有效期：%s（过期时间 %s UTC）\n", time.Duration(issued.TTLSeconds)*time.Second, issued.ExpiresAt.UTC().Format("2006-01-02 15:04:05"))
+		fmt.Fprintf(
+			&sb,
+			"有效期：%s（过期时间 %s UTC）\n",
+			time.Duration(issued.TTLSeconds)*time.Second,
+			issued.ExpiresAt.UTC().Format("2006-01-02 15:04:05"),
+		)
+
 		if issued.Hostname != "" {
 			fmt.Fprintf(&sb, "预设设备名：%s\n", issued.Hostname)
 		}
@@ -339,7 +367,7 @@ func (b *TelegramBot) getUpdates(ctx context.Context, offset int64) ([]tgUpdate,
 	}
 
 	if !resp.OK {
-		return nil, fmt.Errorf("telegram getUpdates returned ok=false: %s", resp.Description)
+		return nil, fmt.Errorf("%w: getUpdates: %s", errTelegramAPIFailed, resp.Description)
 	}
 
 	return resp.Result, nil
@@ -402,7 +430,7 @@ func (b *TelegramBot) callAPI(ctx context.Context, method string, body any, out 
 	}
 
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return fmt.Errorf("telegram %s HTTP %d", method, res.StatusCode)
+		return fmt.Errorf("%w: %s HTTP %d", errTelegramHTTPStatus, method, res.StatusCode)
 	}
 
 	if out != nil {

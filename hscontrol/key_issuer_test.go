@@ -89,5 +89,10 @@ func TestKeyIssuerWebhookEndToEnd(t *testing.T) {
 	require.NotNil(t, keys[0].UserID)
 	require.Equal(t, u.ID, *keys[0].UserID)
 	require.NotNil(t, keys[0].Expiration)
-	require.WithinDuration(t, time.Now().Add(10*time.Minute), *keys[0].Expiration, 15*time.Second)
+	require.WithinDuration(
+		t,
+		time.Now().Add(10*time.Minute),
+		*keys[0].Expiration,
+		15*time.Second,
+	)
 }

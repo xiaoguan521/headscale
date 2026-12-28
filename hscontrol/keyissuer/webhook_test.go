@@ -33,7 +33,14 @@ func TestWebhookHandler(t *testing.T) {
 	})
 
 	t.Run("rejects GET with 405", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/bot/issue-key", nil)
+		t.Parallel()
+
+		req := httptest.NewRequestWithContext(
+			t.Context(),
+			http.MethodGet,
+			"/bot/issue-key",
+			nil,
+		)
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		require.Equal(t, http.StatusMethodNotAllowed, rec.Code)
@@ -41,40 +48,66 @@ func TestWebhookHandler(t *testing.T) {
 	})
 
 	t.Run("rejects missing or wrong token with 401", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/bot/issue-key", strings.NewReader(`{"requester":"wx:alice"}`))
+		t.Parallel()
+
+		req := httptest.NewRequestWithContext(
+			t.Context(),
+			http.MethodPost,
+			"/bot/issue-key",
+			strings.NewReader(`{"requester":"wx:alice"}`),
+		)
 		req.Header.Set("Authorization", "Bearer wrong")
+
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		require.Equal(t, http.StatusUnauthorized, rec.Code)
 	})
 
 	t.Run("rejects requester outside allowlist with 403", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/bot/issue-key", strings.NewReader(`{"requester":"wx:bob"}`))
+		t.Parallel()
+
+		req := httptest.NewRequestWithContext(
+			t.Context(),
+			http.MethodPost,
+			"/bot/issue-key",
+			strings.NewReader(`{"requester":"wx:bob"}`),
+		)
 		req.Header.Set("X-Issuer-Token", "super-secret-webhook-token")
+
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		require.Equal(t, http.StatusForbidden, rec.Code)
 	})
 
 	t.Run("issues one-time key with Bearer token and rate limits retry", func(t *testing.T) {
+		t.Parallel()
+
 		req := httptest.NewRequestWithContext(
 			t.Context(),
 			http.MethodPost,
 			"/bot/issue-key",
-			strings.NewReader(`{"requester":"wx:alice","hostname":"alice-win","ttl":"20m","note":"openclaw"}`),
+			strings.NewReader(
+				`{"requester":"wx:alice","hostname":"alice-win","ttl":"20m","note":"openclaw"}`,
+			),
 		)
 		req.Header.Set("Authorization", "Bearer super-secret-webhook-token")
+
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		require.Equal(t, http.StatusOK, rec.Code)
 		require.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
 
 		var got IssuedKey
+
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
 		require.Equal(t, "hskey-auth-test-1", got.Key)
 		require.False(t, got.Reusable)
 		require.Equal(t, int64(1200), got.TTLSeconds)
-		require.Equal(t, "https://tail.201807.xyz?hostname=alice-win&key=hskey-auth-test-1", got.InviteURL)
+		require.Equal(
+			t,
+			"https://tail.201807.xyz?hostname=alice-win&key=hskey-auth-test-1",
+			got.InviteURL,
+		)
 		require.Equal(t, 4, got.RemainingToday)
 
 		// Immediate second call hits cooldown -> 429 with Retry-After.
@@ -85,6 +118,7 @@ func TestWebhookHandler(t *testing.T) {
 			strings.NewReader(`{"requester":"wx:alice"}`),
 		)
 		req2.Header.Set("X-Issuer-Token", "super-secret-webhook-token")
+
 		rec2 := httptest.NewRecorder()
 		handler.ServeHTTP(rec2, req2)
 		require.Equal(t, http.StatusTooManyRequests, rec2.Code)

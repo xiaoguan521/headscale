@@ -14,8 +14,12 @@ import (
 )
 
 var (
-	errKeyIssuerEmptyTelegramToken = errors.New("resolved key_issuer.telegram.bot_token is empty")
-	errKeyIssuerEmptyWebhookToken  = errors.New("resolved key_issuer.webhook.token is empty")
+	errKeyIssuerEmptyTelegramToken = errors.New(
+		"resolved key_issuer.telegram.bot_token is empty",
+	)
+	errKeyIssuerEmptyWebhookToken = errors.New(
+		"resolved key_issuer.webhook.token is empty",
+	)
 )
 
 type stateKeyIssuerBackend struct {
@@ -77,8 +81,10 @@ func (b stateKeyIssuerBackend) CreateOneTimeKey(
 }
 
 func (b stateKeyIssuerBackend) resolveUser(spec string) (*types.User, error) {
-	if id, err := strconv.ParseUint(spec, 10, 64); err == nil && id > 0 {
-		if u, err := b.h.state.GetUserByID(types.UserID(id)); err == nil && u != nil {
+	id, err := strconv.ParseUint(spec, 10, 64)
+	if err == nil && id > 0 {
+		u, uErr := b.h.state.GetUserByID(types.UserID(id))
+		if uErr == nil && u != nil {
 			return u, nil
 		}
 	}
@@ -184,7 +190,8 @@ func (h *Headscale) startKeyIssuer(ctx context.Context) func() {
 func parseInt64IDs(in []string) []int64 {
 	out := make([]int64, 0, len(in))
 	for _, raw := range in {
-		if n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64); err == nil {
+		n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+		if err == nil {
 			out = append(out, n)
 		}
 	}

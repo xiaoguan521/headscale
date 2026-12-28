@@ -39,13 +39,14 @@ type RateLimitError struct {
 }
 
 func (e *RateLimitError) Error() string {
-	retry := e.RetryAfter.Round(time.Second)
-	if retry < time.Second {
-		retry = time.Second
-	}
+	retry := max(e.RetryAfter.Round(time.Second), time.Second)
 
 	if e.Kind == "daily_limit" {
-		return fmt.Sprintf("daily key limit (%d/24h) reached; retry in %s", e.Limit, retry)
+		return fmt.Sprintf(
+			"daily key limit (%d/24h) reached; retry in %s",
+			e.Limit,
+			retry,
+		)
 	}
 
 	return fmt.Sprintf("request cooldown active; retry in %s", retry)
@@ -305,6 +306,7 @@ func (s *Service) Quota(channel, requester string) QuotaStatus {
 	defer s.mu.Unlock()
 
 	used := 0
+
 	var cooldownRemain time.Duration
 
 	if st, ok := s.requester[bucketKey]; ok {
@@ -337,6 +339,10 @@ func (s *Service) Quota(channel, requester string) QuotaStatus {
 func (s *Service) reserveSlot(bucketKey string, now time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if len(s.requester) > 256 {
+		s.pruneIdleRequestersLocked(now)
+	}
 
 	st, ok := s.requester[bucketKey]
 	if !ok {
@@ -373,6 +379,20 @@ func (s *Service) reserveSlot(bucketKey string, now time.Time) error {
 	st.inFlight++
 
 	return nil
+}
+
+func (s *Service) pruneIdleRequestersLocked(now time.Time) {
+	for k, st := range s.requester {
+		pruneWindow(st, now)
+
+		cooldownExpired := s.opts.Cooldown <= 0 ||
+			st.lastAt.IsZero() ||
+			!st.lastAt.Add(s.opts.Cooldown).After(now)
+
+		if st.inFlight == 0 && len(st.issuedAt) == 0 && cooldownExpired {
+			delete(s.requester, k)
+		}
+	}
 }
 
 func (s *Service) releaseSlot(bucketKey string) {
@@ -412,6 +432,7 @@ func (s *Service) commitSlot(bucketKey string, now time.Time) int {
 func pruneWindow(st *requesterState, now time.Time) {
 	cutoff := now.Add(-dailyWindow)
 	idx := 0
+
 	for idx < len(st.issuedAt) && !st.issuedAt[idx].After(cutoff) {
 		idx++
 	}
@@ -436,6 +457,7 @@ func NormalizeHostname(raw string) (string, error) {
 		c := h[i]
 		isLower := c >= 'a' && c <= 'z'
 		isDigit := c >= '0' && c <= '9'
+
 		if !isLower && !isDigit && c != '-' {
 			return "", ErrInvalidHostname
 		}
@@ -470,8 +492,10 @@ func BuildInviteURL(serverURL, key, hostname string) string {
 
 func truncateAuditNote(note string) string {
 	n := strings.TrimSpace(note)
-	if len(n) > 120 {
-		return n[:120]
+	runes := []rune(n)
+
+	if len(runes) > 120 {
+		return string(runes[:120])
 	}
 
 	return n

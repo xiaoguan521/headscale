@@ -925,7 +925,8 @@ func validateKeyIssuer(c *types.Config, v *configValidator) {
 			}
 		}
 
-		if ki.Telegram.PollTimeout < minPollTimeout || ki.Telegram.PollTimeout > maxPollTimeout {
+		if ki.Telegram.PollTimeout < minPollTimeout ||
+			ki.Telegram.PollTimeout > maxPollTimeout {
 			add(
 				"key_issuer.telegram.poll_timeout must be between 5s and 60s",
 				`set key_issuer.telegram.poll_timeout to "30s"`,
