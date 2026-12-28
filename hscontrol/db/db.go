@@ -229,6 +229,14 @@ func newHeadscaleDatabase(
 				// https://litestream.io/how-it-works
 				"_litestream_lock",
 				"_litestream_seq",
+
+				// SyRemote multi-user tables, created and owned by
+				// hscontrol/syremote via AutoMigrate after the
+				// database is opened; not part of schema.sql.
+				"syremote_accounts",
+				"syremote_invite_codes",
+				"syremote_assist_devices",
+				"syremote_assist_grants",
 			},
 		}
 
