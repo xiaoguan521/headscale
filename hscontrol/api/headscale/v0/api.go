@@ -46,6 +46,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
+	"github.com/juanfont/headscale/hscontrol/derp/quota"
 	"github.com/juanfont/headscale/hscontrol/scope"
 	"github.com/juanfont/headscale/hscontrol/state"
 	"github.com/juanfont/headscale/hscontrol/types"
@@ -57,7 +58,9 @@ const Prefix = "/api/headscale/v0"
 
 // Backend is what v0 needs from the control plane.
 type Backend struct {
-	State *state.State
+	// RelayQuota is nil when the optional embedded DERP quota is disabled.
+	RelayQuota *quota.Manager
+	State      *state.State
 	// Change sends the change of a write to the connected nodes.
 	Change func(...change.Change)
 	Cfg    *types.Config
@@ -122,6 +125,7 @@ func newAPI(router chi.Router, b Backend, config huma.Config) huma.API {
 	registerServer(api, b)
 	registerUsers(api, b)
 	registerNodes(api, b)
+	registerRelayQuota(api, b)
 	registerTags(api, b)
 	registerAuthKeys(api, b)
 	registerAPIKeys(api, b)

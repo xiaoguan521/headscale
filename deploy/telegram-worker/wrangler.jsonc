@@ -1,0 +1,13 @@
+{
+  "name": "headscale-telegram-relay",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-17",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "secrets": {
+    "required": ["TELEGRAM_BOT_TOKEN", "RELAY_TOKEN"],
+  },
+  // Bot API subrequest URLs and message bodies contain credentials.
+  "observability": { "enabled": false },
+}
