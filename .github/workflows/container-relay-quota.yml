@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - codex/relay-quota
+      - main
     paths:
       - "**/*.go"
       - "deploy/telegram-worker/*.mjs"
@@ -29,7 +29,7 @@ defaults:
 
 jobs:
   container:
-    if: github.repository == 'xiaoguan521/headscale' && github.ref == 'refs/heads/codex/relay-quota'
+    if: github.repository == 'xiaoguan521/headscale' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
