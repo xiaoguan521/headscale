@@ -7,6 +7,8 @@ on:
       - codex/relay-quota
     paths:
       - "**/*.go"
+      - "deploy/telegram-worker/*.mjs"
+      - "deploy/telegram-worker/wrangler.jsonc"
       - "go.mod"
       - "go.sum"
       - ".ko.relay-quota.yaml"
@@ -53,6 +55,9 @@ jobs:
         run: |
           go generate ./hscontrol/types/
           git diff --exit-code
+
+      - name: Test the Telegram Worker without network access
+        run: node --test deploy/telegram-worker/worker.test.mjs
 
       - name: Test quota, key issuer, and real DERP forwarding
         run: |

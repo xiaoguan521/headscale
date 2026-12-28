@@ -24,7 +24,9 @@ const (
 
 var (
 	// ErrInvalidHostname indicates a caller-supplied hostname is not a valid DNS label.
-	ErrInvalidHostname = errors.New("invalid hostname: use 1-63 lowercase letters, digits, or hyphens")
+	ErrInvalidHostname = errors.New(
+		"invalid hostname: use 1-63 lowercase letters, digits, or hyphens",
+	)
 	// ErrInvalidTTL indicates a caller-supplied TTL could not be parsed or is outside bounds.
 	ErrInvalidTTL = errors.New("invalid ttl: must be between 1m and configured max_ttl")
 	// ErrBackendRequired indicates Service was constructed without a key-creation backend.
@@ -207,13 +209,19 @@ func (s *Service) Issue(ctx context.Context, req IssueRequest) (IssuedKey, error
 	}
 
 	if ttl < MinTTL || ttl > s.opts.MaxTTL {
-		return IssuedKey{}, fmt.Errorf("%w (allowed: %s..%s)", ErrInvalidTTL, MinTTL, s.opts.MaxTTL)
+		return IssuedKey{}, fmt.Errorf(
+			"%w (allowed: %s..%s)",
+			ErrInvalidTTL,
+			MinTTL,
+			s.opts.MaxTTL,
+		)
 	}
 
 	bucketKey := channel + ":" + requester
 	now := s.now().UTC()
 
-	if err := s.reserveSlot(bucketKey, now); err != nil {
+	err = s.reserveSlot(bucketKey, now)
+	if err != nil {
 		log.Warn().
 			Str("component", "key_issuer").
 			Str("channel", channel).

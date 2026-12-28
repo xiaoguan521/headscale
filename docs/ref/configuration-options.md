@@ -62,7 +62,7 @@ A secret takes the value itself or `file:<path>` to read it from a file, e.g.
 - Whitespace around the content of the file is trimmed, an empty file is an error.
 - `headscale generate config --running` and `/debug/config` show a literal secret as `<redacted>`.
 
-The secrets are [`database.postgres.pass`](#database.postgres.pass), [`oidc.client_secret`](#oidc.client_secret), [`cli.api_key`](#cli.api_key), [`key_issuer.telegram.bot_token`](#key_issuer.telegram.bot_token), [`key_issuer.webhook.token`](#key_issuer.webhook.token) and every setting of [`dns.challenge.provider`](#dns.challenge.provider), where a non-string one, such as acme-dns `config`, is the JSON in the file.
+The secrets are [`database.postgres.pass`](#database.postgres.pass), [`oidc.client_secret`](#oidc.client_secret), [`cli.api_key`](#cli.api_key), [`key_issuer.telegram.bot_token`](#key_issuer.telegram.bot_token), [`key_issuer.telegram.relay_token`](#key_issuer.telegram.relay_token), [`key_issuer.webhook.token`](#key_issuer.webhook.token) and every setting of [`dns.challenge.provider`](#dns.challenge.provider), where a non-string one, such as acme-dns `config`, is the JSON in the file.
 
 On NixOS, load the secret as a systemd credential to keep it out of the Nix store:
 
@@ -3913,6 +3913,8 @@ Issues one-time, short-lived pre-authentication keys via built-in Telegram long 
       telegram:
         enabled: false
         bot_token: ""
+        api_base_url: ""
+        relay_token: ""
         allowed_user_ids: []
         allowed_chat_ids: []
         poll_timeout: 30s
@@ -4152,6 +4154,8 @@ Configures the built-in Telegram bot using long polling.
       telegram:
         enabled: false
         bot_token: ""
+        api_base_url: ""
+        relay_token: ""
         allowed_user_ids: []
         allowed_chat_ids: []
         poll_timeout: 30s
@@ -4191,7 +4195,7 @@ Runs the built-in Telegram bot poller inside `headscale serve`.
 - **Default:** `""`
 - **Env:** `HEADSCALE_KEY_ISSUER_TELEGRAM_BOT_TOKEN`
 
-The Telegram bot token from BotFather, inline or as `file:<path>`.
+The BotFather token for the standard Telegram Bot API. Leave empty when using the authenticated Worker with `relay_token`.
 
 === "YAML"
 
@@ -4212,6 +4216,63 @@ The Telegram bot token from BotFather, inline or as `file:<path>`.
     ```nix
     services.headscale.settings.key_issuer.telegram.bot_token = "file:\${CREDENTIALS_DIRECTORY}/key_issuer_telegram_bot_token";
     systemd.services.headscale.serviceConfig.LoadCredential = [ "key_issuer_telegram_bot_token:/run/secrets/telegram_bot_token" ];
+    ```
+
+#### `key_issuer.telegram.api_base_url` { #key_issuer.telegram.api_base_url data-toc-label="api_base_url" }
+
+- **Type:** [URL](#type-URL)
+- **Default:** `""`
+- **Env:** `HEADSCALE_KEY_ISSUER_TELEGRAM_API_BASE_URL`
+
+The trusted HTTPS origin for Telegram requests. Leave empty to use https://api.telegram.org. Omit paths and credentials.
+
+=== "YAML"
+
+    ```yaml
+    key_issuer:
+      telegram:
+        api_base_url: https://tg.example.com
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_KEY_ISSUER_TELEGRAM_API_BASE_URL=https://tg.example.com
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.key_issuer.telegram.api_base_url = "https://tg.example.com";
+    ```
+
+#### `key_issuer.telegram.relay_token` { #key_issuer.telegram.relay_token data-toc-label="relay_token" }
+
+- **Type:** [secret](#secrets)
+- **Default:** `""`
+- **Env:** `HEADSCALE_KEY_ISSUER_TELEGRAM_RELAY_TOKEN`
+
+Authenticates requests to the Telegram Worker at `api_base_url`. Use this instead of `bot_token` for that Worker. Use 32 to 128 ASCII letters, digits, hyphens or underscores.
+
+=== "YAML"
+
+    ```yaml
+    key_issuer:
+      telegram:
+        relay_token: file:/run/secrets/telegram_relay_token
+    ```
+
+=== "Environment"
+
+    ```shell
+    export HEADSCALE_KEY_ISSUER_TELEGRAM_RELAY_TOKEN=file:/run/secrets/telegram_relay_token
+    ```
+
+=== "NixOS"
+
+    ```nix
+    services.headscale.settings.key_issuer.telegram.relay_token = "file:\${CREDENTIALS_DIRECTORY}/key_issuer_telegram_relay_token";
+    systemd.services.headscale.serviceConfig.LoadCredential = [ "key_issuer_telegram_relay_token:/run/secrets/telegram_relay_token" ];
     ```
 
 #### `key_issuer.telegram.allowed_user_ids` { #key_issuer.telegram.allowed_user_ids data-toc-label="allowed_user_ids" }

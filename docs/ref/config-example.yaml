@@ -697,8 +697,18 @@ key_issuer:
     # Runs the built-in Telegram bot poller inside `headscale serve`.
     enabled: false
 
-    # The Telegram bot token from BotFather, inline or as `file:<path>`.
+    # The BotFather token for the standard Telegram Bot API. Leave empty when
+    # using the authenticated Worker with `relay_token`.
     bot_token: ""
+
+    # The trusted HTTPS origin for Telegram requests. Leave empty to use
+    # https://api.telegram.org. Omit paths and credentials.
+    api_base_url: ""
+
+    # Authenticates requests to the Telegram Worker at `api_base_url`. Use this
+    # instead of `bot_token` for that Worker. Use 32 to 128 ASCII letters,
+    # digits, hyphens or underscores.
+    relay_token: ""
 
     # Lists Telegram numeric user IDs permitted to request keys. Required when
     # `key_issuer.telegram.enabled` is true.

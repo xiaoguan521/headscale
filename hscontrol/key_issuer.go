@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,10 +15,13 @@ import (
 )
 
 var (
-	errKeyIssuerEmptyTelegramToken = errors.New(
-		"resolved key_issuer.telegram.bot_token is empty",
+	// Keep in sync with deploy/telegram-worker/worker.mjs.
+	telegramRelayTokenPattern     = regexp.MustCompile(`^[A-Za-z0-9_-]{32,128}$`)
+	errKeyIssuerInvalidRelayToken = errors.New(
+		"key_issuer.telegram.relay_token must be 32-128 letters, digits, hyphens or underscores",
 	)
-	errKeyIssuerEmptyWebhookToken = errors.New(
+	errKeyIssuerEmptyTelegramToken = errors.New("resolved Telegram credential is empty")
+	errKeyIssuerEmptyWebhookToken  = errors.New(
 		"resolved key_issuer.webhook.token is empty",
 	)
 )
@@ -146,8 +150,20 @@ func (h *Headscale) initKeyIssuer() error {
 			return err
 		}
 
-		botToken = strings.TrimSpace(botToken)
-		if botToken == "" {
+		relayToken, err := types.ResolveSecret(
+			"key_issuer.telegram.relay_token",
+			string(cfg.Telegram.RelayToken),
+		)
+		if err != nil {
+			return err
+		}
+
+		relayToken = strings.TrimSpace(relayToken)
+		if relayToken != "" && !telegramRelayTokenPattern.MatchString(relayToken) {
+			return errKeyIssuerInvalidRelayToken
+		}
+
+		if strings.TrimSpace(botToken) == "" && relayToken == "" {
 			return errKeyIssuerEmptyTelegramToken
 		}
 
@@ -156,6 +172,8 @@ func (h *Headscale) initKeyIssuer() error {
 
 		h.keyIssuerTelegram = keyissuer.NewTelegramBot(svc, keyissuer.TelegramConfig{
 			BotToken:       botToken,
+			APIBaseURL:     string(cfg.Telegram.APIBaseURL),
+			RelayToken:     relayToken,
 			AllowedUserIDs: allowedUsers,
 			AllowedChatIDs: allowedChats,
 			PollTimeout:    cfg.Telegram.PollTimeout,

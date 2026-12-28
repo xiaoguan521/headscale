@@ -1122,9 +1122,18 @@ type TelegramKeyIssuerConfig struct {
 	// Enabled runs the built-in Telegram bot poller inside `headscale serve`.
 	Enabled bool `koanf:"enabled"`
 
-	// BotToken is the Telegram bot token from BotFather, inline or as
-	// `file:<path>`.
-	BotToken Secret `example:"\"file:/run/secrets/telegram_bot_token\"" koanf:"bot_token"`
+	// BotToken is the BotFather token for the standard Telegram Bot API.
+	// Leave empty when using the authenticated Worker with `relay_token`.
+	BotToken Secret `example:"\"file:/run/secrets/telegram_bot_token\"" json:"-" koanf:"bot_token"`
+
+	// APIBaseURL is the trusted HTTPS origin for Telegram requests. Leave
+	// empty to use https://api.telegram.org. Omit paths and credentials.
+	APIBaseURL HTTPURL `example:"\"https://tg.example.com\"" koanf:"api_base_url"`
+
+	// RelayToken authenticates requests to the Telegram Worker at
+	// `api_base_url`. Use this instead of `bot_token` for that Worker.
+	// Use 32 to 128 ASCII letters, digits, hyphens or underscores.
+	RelayToken Secret `example:"\"file:/run/secrets/telegram_relay_token\"" json:"-" koanf:"relay_token"`
 
 	// AllowedUserIDs lists Telegram numeric user IDs permitted to request
 	// keys. Required when `key_issuer.telegram.enabled` is true.
@@ -1146,7 +1155,7 @@ type WebhookKeyIssuerConfig struct {
 
 	// Token is the shared secret required in the Authorization bearer header
 	// or `X-Issuer-Token`, inline or as `file:<path>`.
-	Token Secret `example:"\"file:/run/secrets/key_issuer_token\"" koanf:"token"`
+	Token Secret `example:"\"file:/run/secrets/key_issuer_token\"" json:"-" koanf:"token"`
 
 	// AllowedRequesters restricts webhook issuance to listed requester
 	// identifiers. Leave empty to allow any requester presented by an
@@ -1185,6 +1194,7 @@ func (c *Config) AbsPath(p string) string {
 var URLKeys = []string{
 	"server_url", "cli.address", "dns.nameservers.global", "dns.nameservers.split",
 	"tls.acme.url", "oidc.issuer", "derp.urls", "api.cors.allowed_origins",
+	"key_issuer.telegram.api_base_url",
 }
 
 // RedactedURLs returns c with the userinfo of the URLs that URLKeys hold

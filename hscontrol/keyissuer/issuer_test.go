@@ -77,15 +77,14 @@ func TestServiceIssueRateLimitsAndInviteURL(t *testing.T) {
 	require.Equal(t, "hskey-auth-test-1", k1.Key)
 	require.False(t, k1.Reusable)
 	require.Equal(t, "https://tail.201807.xyz", k1.LoginServer)
-	require.Equal(
-		t,
-		"https://tail.201807.xyz?hostname=office-pc&key=hskey-auth-test-1",
-		k1.InviteURL,
-	)
 	require.Equal(t, "office-pc", k1.Hostname)
 	require.Equal(t, []string{"tag:relay-metered"}, k1.Tags)
 	require.Equal(t, 1, k1.RemainingToday)
 	require.Equal(t, int64(900), k1.TTLSeconds)
+
+	const invite = "https://tail.201807.xyz?hostname=office-pc&key=hskey-auth-test-1"
+
+	require.Equal(t, invite, k1.InviteURL)
 
 	// Immediate 2nd request hits cooldown.
 	_, err = svc.Issue(t.Context(), IssueRequest{
@@ -190,7 +189,8 @@ func TestServiceValidationAndBackendFailureRollback(t *testing.T) {
 func TestTruncateAuditNoteUTF8Safe(t *testing.T) {
 	t.Parallel()
 
-	longNote := strings.Repeat("测", 150) //nolint:gosmopolitan // UTF-8 rune truncation test.
+	//nolint:gosmopolitan // UTF-8 rune truncation test.
+	longNote := strings.Repeat("测", 150)
 	got := truncateAuditNote(longNote)
 	require.True(t, utf8.ValidString(got))
 	require.Equal(t, 120, utf8.RuneCountInString(got))

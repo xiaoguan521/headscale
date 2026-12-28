@@ -15,6 +15,41 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestKeyIssuerTelegramRelaySecret(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "relay")
+	cfg := &types.Config{
+		ServerURL: "https://headscale.example.com",
+		KeyIssuer: types.KeyIssuerConfig{
+			Enabled: true,
+			User:    "issuer-user",
+			TTL:     15 * time.Minute,
+			MaxTTL:  time.Hour,
+			Telegram: types.TelegramKeyIssuerConfig{
+				Enabled:        true,
+				APIBaseURL:     "https://tg.example.com",
+				RelayToken:     types.Secret("file:" + path),
+				AllowedUserIDs: []string{"12345"},
+				PollTimeout:    30 * time.Second,
+			},
+		},
+	}
+	app := &Headscale{cfg: cfg}
+	require.ErrorContains(t, app.initKeyIssuer(), "key_issuer.telegram.relay_token")
+	require.NoError(t, os.WriteFile(path, []byte("123:wrong-token"), 0o600))
+
+	err := app.initKeyIssuer()
+	require.ErrorIs(t, err, errKeyIssuerInvalidRelayToken)
+	require.NotContains(t, err.Error(), "wrong-token")
+	require.Nil(t, app.keyIssuerTelegram)
+
+	secret := strings.Repeat("ab", 32) + "\n"
+	require.NoError(t, os.WriteFile(path, []byte(secret), 0o600))
+	require.NoError(t, app.initKeyIssuer())
+	require.NotNil(t, app.keyIssuerTelegram)
+}
+
 func TestKeyIssuerWebhookEndToEnd(t *testing.T) {
 	dir := t.TempDir()
 	tokenFile := filepath.Join(dir, "issuer_token")

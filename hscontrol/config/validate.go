@@ -891,12 +891,7 @@ func validateKeyIssuer(c *types.Config, v *configValidator) {
 	}
 
 	if ki.Telegram.Enabled {
-		if strings.TrimSpace(string(ki.Telegram.BotToken)) == "" {
-			add(
-				"key_issuer.telegram.bot_token is required when key_issuer.telegram.enabled is true",
-				`set key_issuer.telegram.bot_token or use "file:/path/to/telegram_bot_token"`,
-			)
-		}
+		validateTelegramCredentials(ki.Telegram, add)
 
 		if len(ki.Telegram.AllowedUserIDs) == 0 {
 			add(
@@ -941,6 +936,41 @@ func validateKeyIssuer(c *types.Config, v *configValidator) {
 				`set key_issuer.webhook.token or use "file:/path/to/key_issuer_token"`,
 			)
 		}
+	}
+}
+
+func validateTelegramCredentials(
+	tg types.TelegramKeyIssuerConfig,
+	add func(reason, hint string),
+) {
+	base := strings.TrimSuffix(string(tg.APIBaseURL), "/")
+	if tg.APIBaseURL != "" &&
+		(!strings.HasPrefix(base, "https://") || originProblem(base) != "") {
+		add(
+			"key_issuer.telegram.api_base_url must be an HTTPS origin",
+			"use https://tg.example.com without a path, credentials, query or fragment",
+		)
+	}
+
+	hasBot := strings.TrimSpace(string(tg.BotToken)) != ""
+	hasRelay := strings.TrimSpace(string(tg.RelayToken)) != ""
+
+	switch {
+	case hasRelay && hasBot:
+		add(
+			"key_issuer.telegram.bot_token and relay_token are mutually exclusive",
+			"use only relay_token for the Worker and keep the bot token on the Worker",
+		)
+	case hasRelay && base == "":
+		add(
+			"key_issuer.telegram.relay_token requires key_issuer.telegram.api_base_url",
+			"set api_base_url to the HTTPS origin of your Telegram Worker",
+		)
+	case !hasRelay && !hasBot:
+		add(
+			"key_issuer.telegram.bot_token is required unless using relay_token",
+			"use a BotFather token or configure api_base_url and relay_token",
+		)
 	}
 }
 

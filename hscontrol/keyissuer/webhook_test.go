@@ -79,7 +79,7 @@ func TestWebhookHandler(t *testing.T) {
 		require.Equal(t, http.StatusForbidden, rec.Code)
 	})
 
-	t.Run("issues one-time key with Bearer token and rate limits retry", func(t *testing.T) {
+	t.Run("issues one key with Bearer auth and limits retries", func(t *testing.T) {
 		t.Parallel()
 
 		req := httptest.NewRequestWithContext(
@@ -97,17 +97,15 @@ func TestWebhookHandler(t *testing.T) {
 		require.Equal(t, http.StatusOK, rec.Code)
 		require.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
 
+		const invite = "https://tail.201807.xyz?hostname=alice-win&key=hskey-auth-test-1"
+
 		var got IssuedKey
 
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
 		require.Equal(t, "hskey-auth-test-1", got.Key)
 		require.False(t, got.Reusable)
 		require.Equal(t, int64(1200), got.TTLSeconds)
-		require.Equal(
-			t,
-			"https://tail.201807.xyz?hostname=alice-win&key=hskey-auth-test-1",
-			got.InviteURL,
-		)
+		require.Equal(t, invite, got.InviteURL)
 		require.Equal(t, 4, got.RemainingToday)
 
 		// Immediate second call hits cooldown -> 429 with Retry-After.

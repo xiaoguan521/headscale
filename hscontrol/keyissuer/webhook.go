@@ -107,7 +107,8 @@ func (h *WebhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if len(strings.TrimSpace(string(body))) > 0 {
-		if err := json.Unmarshal(body, &payload); err != nil {
+		err := json.Unmarshal(body, &payload)
+		if err != nil {
 			writeJSON(w, http.StatusBadRequest, webhookErrorResponse{
 				Error: "invalid JSON body",
 			})

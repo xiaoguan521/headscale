@@ -170,6 +170,8 @@ func TestConfigFields(t *testing.T) {
 		"key_issuer.cooldown",
 		"key_issuer.telegram.enabled",
 		"key_issuer.telegram.bot_token",
+		"key_issuer.telegram.api_base_url",
+		"key_issuer.telegram.relay_token",
 		"key_issuer.telegram.allowed_user_ids",
 		"key_issuer.telegram.allowed_chat_ids",
 		"key_issuer.telegram.poll_timeout",

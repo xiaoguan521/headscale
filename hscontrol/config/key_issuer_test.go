@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -8,6 +9,63 @@ import (
 	"github.com/juanfont/headscale/hscontrol/types"
 	"github.com/stretchr/testify/require"
 )
+
+func TestKeyIssuerTelegramRelay(t *testing.T) {
+	t.Parallel()
+
+	const data = `server_url: https://headscale.example.com
+key_issuer:
+  enabled: true
+  user: default
+  telegram:
+    enabled: true
+    api_base_url: https://tg.example.com/
+    allowed_user_ids: ["12345"]
+`
+
+	loaded, err := config.LoadData("config.yaml", ".yaml", []byte(data), []string{
+		"HEADSCALE_KEY_ISSUER_TELEGRAM_RELAY_TOKEN=private-relay-credential-for-testing",
+	})
+	require.NoError(t, err)
+	require.NoError(t, config.Validate(loaded.Config))
+	tg := &loaded.Config.KeyIssuer.Telegram
+	require.Equal(t, types.HTTPURL("https://tg.example.com/"), tg.APIBaseURL)
+	require.Equal(t, types.Secret("private-relay-credential-for-testing"), tg.RelayToken)
+
+	tg.BotToken = "123:abc"
+	loaded.Config.KeyIssuer.Webhook.Token = "private-webhook-credential"
+	dump, err := json.Marshal(loaded.Config)
+	require.NoError(t, err)
+	require.NotContains(t, string(dump), "private-relay-credential")
+	require.NotContains(t, string(dump), "private-webhook-credential")
+	require.NotContains(t, string(dump), "123:abc")
+
+	require.ErrorContains(t, config.Validate(loaded.Config), "mutually exclusive")
+
+	tg.BotToken = ""
+	tg.APIBaseURL = ""
+
+	require.ErrorContains(
+		t,
+		config.Validate(loaded.Config),
+		"requires key_issuer.telegram.api_base_url",
+	)
+
+	for _, base := range []types.HTTPURL{
+		"http://tg.example.com",
+		"//tg.example.com",
+		"https://",
+		"https://private-relay-credential@tg.example.com",
+		"https://tg.example.com/botprivate-relay-credential",
+		"https://tg.example.com?token=private-relay-credential",
+		"https://tg.example.com#private-relay-credential",
+	} {
+		tg.APIBaseURL = base
+		err := config.Validate(loaded.Config)
+		require.ErrorContains(t, err, "key_issuer.telegram.api_base_url")
+		require.NotContains(t, err.Error(), "private-relay-credential")
+	}
+}
 
 func validKeyIssuerBaseConfig() types.Config {
 	cfg := config.Default()

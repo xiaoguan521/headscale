@@ -3,7 +3,7 @@
 Headscale includes an optional, disabled-by-default **one-time pre-authentication key issuer** (`key_issuer`) designed for issuing short-lived, single-use enrollment keys directly from:
 
 1. **Telegram Bot** — built-in long-polling worker inside `headscale serve` (no public webhook URL required).
-2. **HTTP Webhook (`POST /bot/issue-key`)** — authenticated JSON endpoint for external bots such as **微信龙虾 (OpenClaw)**, WeChat bridges, or internal scripts.
+1. **HTTP Webhook (`POST /bot/issue-key`)** — authenticated JSON endpoint for external bots such as **微信龙虾 (OpenClaw)**, WeChat bridges, or internal scripts.
 
 Every key minted by `key_issuer` is strictly:
 
@@ -78,14 +78,23 @@ Make sure your ACL policy defines `tagOwners` for any tag listed in `key_issuer.
 
 ## 1. Telegram Bot Setup
 
+If the server cannot reliably reach Telegram, follow the
+[Cloudflare Worker deployment guide (中文)](https://github.com/xiaoguan521/headscale/blob/codex/relay-quota/deploy/telegram-worker/README.md).
+Set `key_issuer.telegram.api_base_url` and `relay_token` together and remove
+`bot_token` from Headscale. The Worker keeps the BotFather token and relays
+only `getUpdates` and `sendMessage`. Headscale still runs the poller and
+enforces the same allowlists and issuance limits. No Telegram webhook is needed.
+
+For direct Telegram access, leave both relay settings empty and follow these steps.
+
 1. Create a bot with `@BotFather` and save the bot token to `/run/secrets/telegram_bot_token` (`chmod 600`).
-2. Add your numeric Telegram user ID to `key_issuer.telegram.allowed_user_ids` (quoted as a string).
-   - If you do not know your numeric user ID, temporarily add any placeholder numeric ID (e.g. `"1"`), start Headscale, send `/start` to your bot, and the bot will reply with your exact numeric `User ID` and `Chat ID` while denying key issuance.
-3. Supported commands:
-   - `/key` — mint a one-time short-lived key and return a SyRemote-ready invite URL (`https://<server_url>?key=<key>`).
-   - `/key office-pc` — mint a one-time key with a prefilled hostname (`https://<server_url>?key=<key>&hostname=office-pc`).
-   - `/quota` — check your remaining 24-hour allowance and cooldown status.
-   - `/help` — show command usage.
+1. Add your numeric Telegram user ID to `key_issuer.telegram.allowed_user_ids` (quoted as a string).
+    - If you do not know your numeric user ID, temporarily add any placeholder numeric ID (e.g. `"1"`), start Headscale, send `/start` to your bot, and the bot will reply with your exact numeric `User ID` and `Chat ID` while denying key issuance.
+1. Supported commands:
+    - `/key` — mint a one-time short-lived key and return a SyRemote-ready invite URL (`https://<server_url>?key=<key>`).
+    - `/key office-pc` — mint a one-time key with a prefilled hostname (`https://<server_url>?key=<key>&hostname=office-pc`).
+    - `/quota` — check your remaining 24-hour allowance and cooldown status.
+    - `/help` — show command usage.
 
 ## 2. Webhook API (`POST /bot/issue-key`) & 微信龙虾 (OpenClaw) Integration
 
@@ -93,8 +102,8 @@ Make sure your ACL policy defines `tagOwners` for any tag listed in `key_issuer.
 
 - **Method & Path**: `POST https://<server_url>/bot/issue-key`
 - **Authentication** (either header):
-  - `Authorization: Bearer <token>`
-  - `X-Issuer-Token: <token>`
+    - `Authorization: Bearer <token>`
+    - `X-Issuer-Token: <token>`
 - **Request JSON** (all fields optional):
 
 ```json
@@ -129,11 +138,11 @@ You may also pass `"ttl_seconds": 900` instead of `"ttl"`. Requested lifetimes a
 ```
 
 - **Status Codes**:
-  - `200 OK`: key minted
-  - `400 Bad Request`: malformed JSON, invalid hostname, or TTL out of bounds
-  - `401 Unauthorized`: missing or invalid token
-  - `403 Forbidden`: `requester` is not in `key_issuer.webhook.allowed_requesters`
-  - `429 Too Many Requests`: cooldown or daily limit reached (includes `Retry-After` header)
+    - `200 OK`: key minted
+    - `400 Bad Request`: malformed JSON, invalid hostname, or TTL out of bounds
+    - `401 Unauthorized`: missing or invalid token
+    - `403 Forbidden`: `requester` is not in `key_issuer.webhook.allowed_requesters`
+    - `429 Too Many Requests`: cooldown or daily limit reached (includes `Retry-After` header)
 
 ### Quick `curl` Test
 

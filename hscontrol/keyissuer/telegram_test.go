@@ -2,6 +2,7 @@ package keyissuer
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -10,12 +11,30 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-//nolint:gosmopolitan // Tests intentional Chinese Telegram bot replies.
 func TestTelegramBotEndToEnd(t *testing.T) {
 	t.Parallel()
+
+	t.Run("standard Bot API", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := TelegramConfig{BotToken: "secret-token"}
+		testTelegramBot(t, cfg, "/botsecret-token", "")
+	})
+	t.Run("authenticated Worker", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := TelegramConfig{RelayToken: rand.Text() + rand.Text()}
+		testTelegramBot(t, cfg, "", "Bearer "+cfg.RelayToken)
+	})
+}
+
+//nolint:gosmopolitan // Tests intentional Chinese Telegram bot replies.
+func testTelegramBot(t *testing.T, cfg TelegramConfig, prefix, auth string) {
+	t.Helper()
 
 	var (
 		mu          sync.Mutex
@@ -27,11 +46,20 @@ func TestTelegramBotEndToEnd(t *testing.T) {
 
 	allReplied := make(chan struct{})
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodPost, r.Method)
+		assert.Equal(t, auth, r.Header.Get("Authorization"))
+		assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
+		assert.Empty(t, r.URL.RawQuery)
 		w.Header().Set("Content-Type", "application/json")
 
 		switch r.URL.Path {
-		case "/botsecret-token/getUpdates":
+		case prefix + "/getUpdates":
+			var poll tgGetUpdatesReq
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&poll))
+			assert.Equal(t, 5, poll.Timeout)
+			assert.Equal(t, []string{"message"}, poll.AllowedUpdates)
+
 			mu.Lock()
 			if !updatesSent {
 				updatesSent = true
@@ -82,7 +110,7 @@ func TestTelegramBotEndToEnd(t *testing.T) {
 			// Block subsequent poll until context cancels.
 			<-r.Context().Done()
 
-		case "/botsecret-token/sendMessage":
+		case prefix + "/sendMessage":
 			var req tgSendMessageReq
 
 			err := json.NewDecoder(r.Body).Decode(&req)
@@ -98,7 +126,8 @@ func TestTelegramBotEndToEnd(t *testing.T) {
 
 			mu.Unlock()
 
-			if encErr := json.NewEncoder(w).Encode(tgAPIResp{OK: true}); encErr != nil {
+			encErr := json.NewEncoder(w).Encode(tgAPIResp{OK: true})
+			if encErr != nil {
 				mu.Lock()
 				encodeErr = encErr
 				mu.Unlock()
@@ -111,7 +140,9 @@ func TestTelegramBotEndToEnd(t *testing.T) {
 		default:
 			http.NotFound(w, r)
 		}
-	}))
+	})
+
+	server := httptest.NewTLSServer(handler)
 	defer server.Close()
 
 	svc, err := NewService(&fakeBackend{}, Options{
@@ -125,15 +156,15 @@ func TestTelegramBotEndToEnd(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	bot := NewTelegramBot(svc, TelegramConfig{
-		BotToken:       "secret-token",
-		AllowedUserIDs: []int64{12345},
-		PollTimeout:    5 * time.Second,
-		APIBaseURL:     server.URL,
-		HTTPClient:     server.Client(),
-	})
+	cfg.AllowedUserIDs = []int64{12345}
+	cfg.PollTimeout = 5 * time.Second
+	cfg.APIBaseURL = server.URL + "/"
+	cfg.HTTPClient = server.Client()
+	bot := NewTelegramBot(svc, cfg)
 
 	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
 	done := make(chan struct{})
 
 	go func() {
@@ -165,18 +196,43 @@ func TestTelegramBotEndToEnd(t *testing.T) {
 	require.NotContains(t, sent[0].Text, "hskey-auth-")
 
 	// 2nd message: allowed owner receives SyRemote invite URL and one-time key.
+	const invite = "https://tail.201807.xyz?hostname=home-pc&key=hskey-auth-test-1"
+
 	require.Equal(t, int64(12345), sent[1].ChatID)
-	require.Contains(
-		t,
-		sent[1].Text,
-		"https://tail.201807.xyz?hostname=home-pc&key=hskey-auth-test-1",
-	)
+	require.Contains(t, sent[1].Text, invite)
 	require.Contains(t, sent[1].Text, "hskey-auth-test-1")
 	require.Contains(t, sent[1].Text, "tag:relay-metered")
 
 	// 3rd message: /quota reflects 1 used out of 5.
 	require.Equal(t, int64(12345), sent[2].ChatID)
 	require.Contains(t, sent[2].Text, "已用 1 / 5（剩余 4）")
+}
+
+func TestTelegramRejectsRedirects(t *testing.T) {
+	t.Parallel()
+
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/sendMessage" {
+			t.Error("redirect replayed the message")
+			return
+		}
+
+		http.Redirect(w, r, "/other", http.StatusTemporaryRedirect)
+	})
+
+	server := httptest.NewTLSServer(handler)
+	defer server.Close()
+
+	bot := NewTelegramBot(nil, TelegramConfig{
+		APIBaseURL: server.URL,
+		RelayToken: rand.Text() + rand.Text(),
+		HTTPClient: server.Client(),
+	})
+	payload := tgSendMessageReq{ChatID: 12345, Text: "private-invite"}
+	err := bot.callAPI(t.Context(), "sendMessage", payload, nil)
+	require.ErrorIs(t, err, errTelegramHTTPStatus)
+	require.ErrorContains(t, err, "307")
+	require.NotContains(t, err.Error(), "private-invite")
 }
 
 func TestTelegramSanitizeErrorRedactsToken(t *testing.T) {
@@ -195,4 +251,11 @@ func TestTelegramSanitizeErrorRedactsToken(t *testing.T) {
 
 	require.NotContains(t, redacted, "SUPER_SECRET_BOT_TOKEN")
 	require.Contains(t, redacted, "<redacted>")
+
+	bot.relayToken = "relay-credential"
+	redacted = bot.sanitizeError(
+		fmt.Errorf("bearer %s: %w", bot.relayToken, errWithToken),
+	)
+	require.NotContains(t, redacted, "relay-credential")
+	require.NotContains(t, redacted, "SUPER_SECRET_BOT_TOKEN")
 }

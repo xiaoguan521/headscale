@@ -1241,11 +1241,29 @@ in
         type = t.secretFile;
         default = "";
         description = ''
-          The Telegram bot token from BotFather, inline or as `file:<path>`.
+          The BotFather token for the standard Telegram Bot API. Leave empty when using the authenticated Worker with `relay_token`.
 
           On NixOS, the value must be `""` or `file:<path>`: load the secret as a systemd credential with `systemd.services.headscale.serviceConfig.LoadCredential = [ "key_issuer_telegram_bot_token:/run/secrets/key_issuer_telegram_bot_token" ];` and set this option to `"file:\''${CREDENTIALS_DIRECTORY}/key_issuer_telegram_bot_token"`.
         '';
         example = "file:/run/secrets/telegram_bot_token";
+      };
+      api_base_url = lib.mkOption {
+        type = t.httpURL;
+        default = "";
+        description = ''
+          The trusted HTTPS origin for Telegram requests. Leave empty to use https://api.telegram.org. Omit paths and credentials.
+        '';
+        example = "https://tg.example.com";
+      };
+      relay_token = lib.mkOption {
+        type = t.secretFile;
+        default = "";
+        description = ''
+          Authenticates requests to the Telegram Worker at `api_base_url`. Use this instead of `bot_token` for that Worker. Use 32 to 128 ASCII letters, digits, hyphens or underscores.
+
+          On NixOS, the value must be `""` or `file:<path>`: load the secret as a systemd credential with `systemd.services.headscale.serviceConfig.LoadCredential = [ "key_issuer_telegram_relay_token:/run/secrets/key_issuer_telegram_relay_token" ];` and set this option to `"file:\''${CREDENTIALS_DIRECTORY}/key_issuer_telegram_relay_token"`.
+        '';
+        example = "file:/run/secrets/telegram_relay_token";
       };
       allowed_user_ids = lib.mkOption {
         type = lib.types.listOf lib.types.str;

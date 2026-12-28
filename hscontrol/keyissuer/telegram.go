@@ -28,6 +28,7 @@ var (
 // TelegramConfig configures the built-in Telegram long-polling bot.
 type TelegramConfig struct {
 	BotToken       string
+	RelayToken     string
 	AllowedUserIDs []int64
 	AllowedChatIDs []int64
 	PollTimeout    time.Duration
@@ -39,6 +40,7 @@ type TelegramConfig struct {
 type TelegramBot struct {
 	service      *Service
 	token        string
+	relayToken   string
 	apiBaseURL   string
 	pollTimeout  time.Duration
 	allowedUsers map[int64]struct{}
@@ -58,11 +60,13 @@ func NewTelegramBot(service *Service, cfg TelegramConfig) *TelegramBot {
 		pollTimeout = 30 * time.Second
 	}
 
-	client := cfg.HTTPClient
-	if client == nil {
-		client = &http.Client{
-			Timeout: pollTimeout + 15*time.Second,
-		}
+	client := http.Client{Timeout: pollTimeout + 15*time.Second}
+	if cfg.HTTPClient != nil {
+		client = *cfg.HTTPClient
+	}
+	// A redirect can replay a sendMessage body containing an enrollment key.
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
 	}
 
 	users := make(map[int64]struct{}, len(cfg.AllowedUserIDs))
@@ -82,11 +86,12 @@ func NewTelegramBot(service *Service, cfg TelegramConfig) *TelegramBot {
 	return &TelegramBot{
 		service:      service,
 		token:        strings.TrimSpace(cfg.BotToken),
+		relayToken:   strings.TrimSpace(cfg.RelayToken),
 		apiBaseURL:   base,
 		pollTimeout:  pollTimeout,
 		allowedUsers: users,
 		allowedChats: chats,
-		client:       client,
+		client:       &client,
 	}
 }
 
@@ -120,9 +125,8 @@ type tgGetUpdatesReq struct {
 }
 
 type tgGetUpdatesResp struct {
-	OK          bool       `json:"ok"`
-	Result      []tgUpdate `json:"result"`
-	Description string     `json:"description"`
+	OK     bool       `json:"ok"`
+	Result []tgUpdate `json:"result"`
 }
 
 type tgSendMessageReq struct {
@@ -133,17 +137,16 @@ type tgSendMessageReq struct {
 }
 
 type tgAPIResp struct {
-	OK          bool   `json:"ok"`
-	Description string `json:"description"`
+	OK bool `json:"ok"`
 }
 
 // Run polls Telegram for updates until ctx is cancelled.
 func (b *TelegramBot) Run(ctx context.Context) {
-	if b.token == "" || len(b.allowedUsers) == 0 {
+	if (b.token == "" && b.relayToken == "") || len(b.allowedUsers) == 0 {
 		log.Warn().
 			Str("component", "key_issuer").
 			Str("channel", "telegram").
-			Msg("telegram key issuer not started: missing bot token or allowed_user_ids")
+			Msg("telegram key issuer not started: missing credential or allowed_user_ids")
 
 		return
 	}
@@ -362,12 +365,14 @@ func (b *TelegramBot) getUpdates(ctx context.Context, offset int64) ([]tgUpdate,
 	}
 
 	var resp tgGetUpdatesResp
-	if err := b.callAPI(ctx, "getUpdates", reqPayload, &resp); err != nil {
+
+	err := b.callAPI(ctx, "getUpdates", reqPayload, &resp)
+	if err != nil {
 		return nil, err
 	}
 
 	if !resp.OK {
-		return nil, fmt.Errorf("%w: getUpdates: %s", errTelegramAPIFailed, resp.Description)
+		return nil, fmt.Errorf("%w: getUpdates", errTelegramAPIFailed)
 	}
 
 	return resp.Result, nil
@@ -382,7 +387,9 @@ func (b *TelegramBot) reply(ctx context.Context, chatID, replyToID int64, text s
 	}
 
 	var resp tgAPIResp
-	if err := b.callAPI(ctx, "sendMessage", reqPayload, &resp); err != nil {
+
+	err := b.callAPI(ctx, "sendMessage", reqPayload, &resp)
+	if err != nil {
 		log.Warn().
 			Str("component", "key_issuer").
 			Str("channel", "telegram").
@@ -398,25 +405,43 @@ func (b *TelegramBot) reply(ctx context.Context, chatID, replyToID int64, text s
 			Str("component", "key_issuer").
 			Str("channel", "telegram").
 			Int64("chat_id", chatID).
-			Str("description", resp.Description).
 			Msg("telegram sendMessage returned ok=false")
 	}
 }
 
-func (b *TelegramBot) callAPI(ctx context.Context, method string, body any, out any) error {
+func (b *TelegramBot) callAPI(
+	ctx context.Context,
+	method string,
+	body any,
+	out any,
+) error {
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return err
 	}
 
-	endpoint := fmt.Sprintf("%s/bot%s/%s", b.apiBaseURL, b.token, method)
+	// Only the Worker knows the BotFather token in relay mode. Neither
+	// credential belongs in the incoming Worker URL or its access logs.
+	endpoint := b.apiBaseURL + "/" + method
+	if b.relayToken == "" {
+		endpoint = fmt.Sprintf("%s/bot%s/%s", b.apiBaseURL, b.token, method)
+	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodPost,
+		endpoint,
+		bytes.NewReader(raw),
+	)
 	if err != nil {
 		return err
 	}
 
 	req.Header.Set("Content-Type", "application/json")
+
+	if b.relayToken != "" {
+		req.Header.Set("Authorization", "Bearer "+b.relayToken)
+	}
 
 	res, err := b.client.Do(req)
 	if err != nil {
@@ -434,7 +459,8 @@ func (b *TelegramBot) callAPI(ctx context.Context, method string, body any, out 
 	}
 
 	if out != nil {
-		if err := json.Unmarshal(respBytes, out); err != nil {
+		err := json.Unmarshal(respBytes, out)
+		if err != nil {
 			return fmt.Errorf("decoding telegram %s response: %w", method, err)
 		}
 	}
@@ -448,8 +474,11 @@ func (b *TelegramBot) sanitizeError(err error) string {
 	}
 
 	msg := err.Error()
-	if b.token != "" {
-		msg = strings.ReplaceAll(msg, b.token, "<redacted>")
+
+	for _, secret := range []string{b.token, b.relayToken} {
+		if secret != "" {
+			msg = strings.ReplaceAll(msg, secret, "<redacted>")
+		}
 	}
 
 	return msg
