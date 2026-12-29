@@ -175,15 +175,23 @@ func (s *Service) AutoMigrate() error {
 	}
 
 	if len(dups) > 0 {
-		ids := make([]string, 0, len(dups))
-		for _, d := range dups {
+		const maxShown = 10
+		shown := min(len(dups), maxShown)
+		ids := make([]string, 0, shown)
+		for _, d := range dups[:shown] {
 			ids = append(ids, fmt.Sprintf("%d(x%d)", d.NodeID, d.Cnt))
 		}
 
+		extra := ""
+		if len(dups) > maxShown {
+			extra = fmt.Sprintf(" ... (+%d more)", len(dups)-maxShown)
+		}
+
 		return fmt.Errorf(
-			"%w: %s — revoke stale bindings before retrying migration",
+			"%w: %s%s — revoke stale bindings before retrying migration",
 			errDuplicateActiveBinding,
 			strings.Join(ids, ", "),
+			extra,
 		)
 	}
 
@@ -801,10 +809,8 @@ func (s *Service) ListDevices(acc *Account) ([]DeviceInfo, error) {
 		info := s.nodeToDeviceInfo(n, assistMap[nid])
 		if !n.IsTagged() {
 			if b, ok := bindingMap[nid]; ok {
-				// C04: Reject returning a binding whose recorded NodeKey no longer matches the current node.
-				curKey := strings.TrimSpace(n.NodeKey().String())
-				storedKey := strings.TrimSpace(b.NodeKey)
-				if storedKey != "" && curKey != "" && !strings.EqualFold(storedKey, curKey) {
+				// D03/C04: Both stored and current NodeKey must be non-empty and match.
+				if !isBindingKeyValid(b.NodeKey, n.NodeKey().String()) {
 					skipBindNodeIDs[nid] = true
 				} else {
 					info.DeviceID = b.DeviceID
@@ -859,10 +865,8 @@ func (s *Service) ensureProductBinding(
 				return errBindingUnavailable
 			}
 
-			// C04: Do not return a binding whose stored NodeKey disagrees with current node identity.
-			curKey := strings.TrimSpace(node.NodeKey().String())
-			storedKey := strings.TrimSpace(existing.NodeKey)
-			if storedKey != "" && curKey != "" && !strings.EqualFold(storedKey, curKey) {
+			// D03/C04: Both stored and current NodeKey must be non-empty and match.
+			if !isBindingKeyValid(existing.NodeKey, node.NodeKey().String()) {
 				return errBindingUnavailable
 			}
 
@@ -1057,10 +1061,31 @@ func (s *Service) DeleteDevice(acc *Account, nodeID uint64) error {
 
 // --- Cross-User Remote Assistance ---
 
+func isBindingKeyValid(storedKey, curKey string) bool {
+	s := strings.TrimSpace(storedKey)
+	c := strings.TrimSpace(curKey)
+
+	return s != "" && c != "" && strings.EqualFold(s, c)
+}
+
 func (s *Service) GetAssistSelf(acc *Account, nodeID uint64, nodeKey string) (*AssistSelfResponse, error) {
 	node, err := s.resolveOwnedNode(acc, nodeID, nodeKey)
 	if err != nil {
 		return nil, err
+	}
+
+	// D02: Do not recreate assist rows for a device marked as removing.
+	removing, rErr := s.isNodeRemoving(acc.ID, uint64(node.ID()))
+	if rErr != nil {
+		return nil, rErr
+	}
+
+	if removing {
+		return nil, apiErr(
+			http.StatusConflict,
+			"DEVICE_REMOVING",
+			"该设备正在移除中，请先完成删除后再操作",
+		)
 	}
 
 	dev, plainCode, err := s.ensureAssistDevice(uint64(node.ID()))
@@ -1266,9 +1291,20 @@ func (s *Service) ConnectAssist(acc *Account, req AssistConnectRequest) (*Assist
 		targetUID = uid
 	}
 
-	// C03 defense-in-depth: never issue a new assist grant targeting a node marked as removing.
+	// D02: Reject if either helper or target node is marked as removing.
+	if removing, rErr := s.isNodeRemoving(acc.ID, uint64(helperNode.ID())); rErr != nil {
+		return nil, rErr
+	} else if removing {
+		return nil, apiErr(
+			http.StatusConflict,
+			"DEVICE_REMOVING",
+			"当前本机设备正在移除中，无法发起远程协助",
+		)
+	}
+
 	var targetAcc Account
-	if err := s.db.Where("headscale_user_id = ?", targetUID).First(&targetAcc).Error; err == nil {
+	targetAccErr := s.db.Where("headscale_user_id = ?", targetUID).First(&targetAcc).Error
+	if targetAccErr == nil {
 		if removing, rErr := s.isNodeRemoving(targetAcc.ID, uint64(targetNode.ID())); rErr != nil {
 			return nil, rErr
 		} else if removing {
@@ -1278,6 +1314,8 @@ func (s *Service) ConnectAssist(acc *Account, req AssistConnectRequest) (*Assist
 				"目标设备正在移除中，无法发起远程协助",
 			)
 		}
+	} else if !errors.Is(targetAccErr, gorm.ErrRecordNotFound) {
+		return nil, targetAccErr
 	}
 
 	now := s.now()

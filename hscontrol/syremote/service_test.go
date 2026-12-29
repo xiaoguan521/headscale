@@ -809,3 +809,93 @@ func TestService_C04_NodeKeyMismatchDoesNotReturnBinding(t *testing.T) {
 	require.Empty(t, devsAfter[0].DeviceID, "mismatched node_key must not return original deviceId")
 	require.Equal(t, uint64(0), devsAfter[0].BindingGeneration)
 }
+
+func TestService_D02_RemovingHelperCannotConnectAndGetAssistSelfDoesNotRecreate(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 4, 15, 10, 0, 0, 0, time.UTC)
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+
+	base := newFakeBackend()
+	backend := &failOnceDeleteBackend{fakeBackend: base, failDeleteOnce: true}
+	svc, err := NewService(db, backend, Options{
+		Secret:         []byte("test-secret-key-32-bytes-long-ok"),
+		AssistGrantTTL: 2 * time.Hour,
+		Now:            func() time.Time { return now },
+	})
+	require.NoError(t, err)
+
+	aliceResp, err := svc.Register(RegisterRequest{Username: "alice", Password: "password123"})
+	require.NoError(t, err)
+	bobResp, err := svc.Register(RegisterRequest{Username: "bob", Password: "password123"})
+	require.NoError(t, err)
+
+	aliceAcc, err := svc.AuthenticateToken(aliceResp.Token)
+	require.NoError(t, err)
+	bobAcc, err := svc.AuthenticateToken(bobResp.Token)
+	require.NoError(t, err)
+
+	aliceNode := base.addNode(aliceAcc.HeadscaleUserID, "alice-laptop", "100.64.0.1")
+	bobNode := base.addNode(bobAcc.HeadscaleUserID, "bob-desktop", "100.64.0.2")
+
+	on := true
+	bobAssist, err := svc.UpdateAssistConfig(bobAcc, AssistConfigRequest{
+		NodeID:        uint64(bobNode.ID),
+		AssistEnabled: &on,
+	})
+	require.NoError(t, err)
+
+	// Delete Alice's helper node (fails at backend -> removing tombstone persisted).
+	err = svc.DeleteDevice(aliceAcc, uint64(aliceNode.ID))
+	require.Error(t, err)
+	require.Empty(t, svc.ActiveGrantPairs())
+
+	// D02: Removing helper must NOT be able to initiate a new assist grant.
+	_, err = svc.ConnectAssist(aliceAcc, AssistConnectRequest{
+		HelperNodeID: uint64(aliceNode.ID),
+		PartnerID:    bobAssist.PartnerID,
+		Code:         bobAssist.Code,
+	})
+	require.Error(t, err)
+	var ae *APIError
+	require.ErrorAs(t, err, &ae)
+	require.Equal(t, "DEVICE_REMOVING", ae.Code)
+	require.Empty(t, svc.ActiveGrantPairs())
+
+	// D02: GetAssistSelf on removing helper must NOT recreate syremote_assist_devices row.
+	_, err = svc.GetAssistSelf(aliceAcc, uint64(aliceNode.ID), "")
+	require.Error(t, err)
+	var cnt int64
+	require.NoError(t, db.Model(&AssistDevice{}).Where("node_id = ?", uint64(aliceNode.ID)).Count(&cnt).Error)
+	require.Equal(t, int64(0), cnt, "GetAssistSelf must not recreate assist row on removing device")
+}
+
+func TestService_D03_EmptyStoredNodeKeyDoesNotReturnBinding(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 4, 15, 10, 0, 0, 0, time.UTC)
+	svc, backend := openTestService(t, false, &now)
+
+	bobResp, err := svc.Register(RegisterRequest{Username: "bob", Password: "password123"})
+	require.NoError(t, err)
+	bobAcc, err := svc.AuthenticateToken(bobResp.Token)
+	require.NoError(t, err)
+	bobNode := backend.addNode(bobAcc.HeadscaleUserID, "bob-pc", "100.64.0.2")
+
+	devsBefore, err := svc.ListDevices(bobAcc)
+	require.NoError(t, err)
+	require.Len(t, devsBefore, 1)
+	require.NotEmpty(t, devsBefore[0].DeviceID)
+
+	// Clear stored binding node_key.
+	require.NoError(t, svc.db.Model(&DeviceNodeBinding{}).
+		Where("node_id = ?", uint64(bobNode.ID)).
+		Update("node_key", "").Error)
+
+	devsAfter, err := svc.ListDevices(bobAcc)
+	require.NoError(t, err)
+	require.Len(t, devsAfter, 1)
+	require.Empty(t, devsAfter[0].DeviceID, "empty stored node_key must not validate binding")
+	require.Equal(t, uint64(0), devsAfter[0].BindingGeneration)
+}
