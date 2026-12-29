@@ -259,3 +259,123 @@ func TestTelegramSanitizeErrorRedactsToken(t *testing.T) {
 	require.NotContains(t, redacted, "relay-credential")
 	require.NotContains(t, redacted, "SUPER_SECRET_BOT_TOKEN")
 }
+
+//nolint:gosmopolitan // Tests intentional Chinese Telegram bot replies.
+func TestTelegramInviteCommand(t *testing.T) {
+	t.Parallel()
+
+	var (
+		mu   sync.Mutex
+		sent []tgSendMessageReq
+	)
+
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req tgSendMessageReq
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+
+		mu.Lock()
+		sent = append(sent, req)
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(tgAPIResp{OK: true})
+	}))
+	defer server.Close()
+
+	exp := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+
+	var gotBy string
+	var gotUses, gotTTL int
+
+	bot := NewTelegramBot(nil, TelegramConfig{
+		APIBaseURL:     server.URL,
+		RelayToken:     rand.Text() + rand.Text(),
+		AllowedUserIDs: []int64{12345},
+		HTTPClient:     server.Client(),
+		CreateInviteCode: func(_ context.Context, createdBy string, maxUses, ttlHours int) (InviteCodeResult, error) {
+			gotBy = createdBy
+			gotUses = maxUses
+			gotTTL = ttlHours
+
+			return InviteCodeResult{
+				Code:      "SYR-TEST-1234",
+				MaxUses:   maxUses,
+				ExpiresAt: &exp,
+			}, nil
+		},
+	})
+
+	// Unauthorized user must be rejected.
+	bot.handleMessage(t.Context(), &tgMessage{
+		MessageID: 1,
+		From:      &tgUser{ID: 99999, Username: "stranger"},
+		Chat:      tgChat{ID: 99999, Type: "private"},
+		Text:      "/invite",
+	})
+	assert.Empty(t, gotBy)
+
+	// Invalid arguments return usage guidance without creating a code.
+	bot.handleMessage(t.Context(), &tgMessage{
+		MessageID: 2,
+		From:      &tgUser{ID: 12345, Username: "owner"},
+		Chat:      tgChat{ID: 12345, Type: "private"},
+		Text:      "/invite 0 24",
+	})
+	assert.Empty(t, gotBy)
+
+	// Valid command creates invite code with expected parameters.
+	bot.handleMessage(t.Context(), &tgMessage{
+		MessageID: 3,
+		From:      &tgUser{ID: 12345, Username: "owner"},
+		Chat:      tgChat{ID: 12345, Type: "private"},
+		Text:      "/invite 3 24",
+	})
+	assert.Equal(t, "telegram:12345", gotBy)
+	assert.Equal(t, 3, gotUses)
+	assert.Equal(t, 24, gotTTL)
+
+	// Help text includes /invite when configured.
+	bot.handleMessage(t.Context(), &tgMessage{
+		MessageID: 4,
+		From:      &tgUser{ID: 12345, Username: "owner"},
+		Chat:      tgChat{ID: 12345, Type: "private"},
+		Text:      "/help",
+	})
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	require.Len(t, sent, 4)
+	require.Contains(t, sent[0].Text, "未授权访问")
+	require.Contains(t, sent[1].Text, "参数格式无效")
+	require.Contains(t, sent[2].Text, "SYR-TEST-1234")
+	require.Contains(t, sent[2].Text, "可用次数：3 次")
+	require.Contains(t, sent[2].Text, "2026-12-30 12:00:00 UTC")
+	require.Contains(t, sent[3].Text, "/invite [次数] [小时数]")
+}
+
+func TestParseInviteArgs(t *testing.T) {
+	t.Parallel()
+
+	uses, ttl, ok := parseInviteArgs("/invite")
+	require.True(t, ok)
+	require.Equal(t, 1, uses)
+	require.Equal(t, 0, ttl)
+
+	uses, ttl, ok = parseInviteArgs("/invite 5")
+	require.True(t, ok)
+	require.Equal(t, 5, uses)
+	require.Equal(t, 0, ttl)
+
+	uses, ttl, ok = parseInviteArgs("/invite 5 48")
+	require.True(t, ok)
+	require.Equal(t, 5, uses)
+	require.Equal(t, 48, ttl)
+
+	_, _, ok = parseInviteArgs("/invite abc")
+	require.False(t, ok)
+	_, _, ok = parseInviteArgs("/invite 1 -2")
+	require.False(t, ok)
+	_, _, ok = parseInviteArgs("/invite 1 2 3")
+	require.False(t, ok)
+}

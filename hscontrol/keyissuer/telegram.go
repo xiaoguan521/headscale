@@ -23,29 +23,48 @@ const (
 var (
 	errTelegramAPIFailed  = errors.New("telegram API returned ok=false")
 	errTelegramHTTPStatus = errors.New("telegram API returned non-2xx HTTP status")
+	// ErrInviteCodeDisabled is returned when account registration invite codes are unavailable.
+	ErrInviteCodeDisabled = errors.New("syremote invite code issuer is disabled")
 )
+
+// InviteCodeResult describes a newly created SyRemote account registration invite code.
+type InviteCodeResult struct {
+	Code      string
+	MaxUses   int
+	ExpiresAt *time.Time
+}
+
+// CreateInviteCodeFunc creates a SyRemote account registration invite code.
+type CreateInviteCodeFunc func(
+	ctx context.Context,
+	createdBy string,
+	maxUses int,
+	ttlHours int,
+) (InviteCodeResult, error)
 
 // TelegramConfig configures the built-in Telegram long-polling bot.
 type TelegramConfig struct {
-	BotToken       string
-	RelayToken     string
-	AllowedUserIDs []int64
-	AllowedChatIDs []int64
-	PollTimeout    time.Duration
-	APIBaseURL     string
-	HTTPClient     *http.Client
+	BotToken         string
+	RelayToken       string
+	AllowedUserIDs   []int64
+	AllowedChatIDs   []int64
+	PollTimeout      time.Duration
+	APIBaseURL       string
+	HTTPClient       *http.Client
+	CreateInviteCode CreateInviteCodeFunc
 }
 
 // TelegramBot polls the Telegram Bot API and issues one-time keys to allowed users.
 type TelegramBot struct {
-	service      *Service
-	token        string
-	relayToken   string
-	apiBaseURL   string
-	pollTimeout  time.Duration
-	allowedUsers map[int64]struct{}
-	allowedChats map[int64]struct{}
-	client       *http.Client
+	service          *Service
+	token            string
+	relayToken       string
+	apiBaseURL       string
+	pollTimeout      time.Duration
+	allowedUsers     map[int64]struct{}
+	allowedChats     map[int64]struct{}
+	client           *http.Client
+	createInviteCode CreateInviteCodeFunc
 }
 
 // NewTelegramBot constructs a TelegramBot with fail-closed user authorization.
@@ -84,14 +103,15 @@ func NewTelegramBot(service *Service, cfg TelegramConfig) *TelegramBot {
 	}
 
 	return &TelegramBot{
-		service:      service,
-		token:        strings.TrimSpace(cfg.BotToken),
-		relayToken:   strings.TrimSpace(cfg.RelayToken),
-		apiBaseURL:   base,
-		pollTimeout:  pollTimeout,
-		allowedUsers: users,
-		allowedChats: chats,
-		client:       &client,
+		service:          service,
+		token:            strings.TrimSpace(cfg.BotToken),
+		relayToken:       strings.TrimSpace(cfg.RelayToken),
+		apiBaseURL:       base,
+		pollTimeout:      pollTimeout,
+		allowedUsers:     users,
+		allowedChats:     chats,
+		client:           &client,
+		createInviteCode: cfg.CreateInviteCode,
 	}
 }
 
@@ -246,11 +266,17 @@ func (b *TelegramBot) handleMessage(ctx context.Context, msg *tgMessage) {
 	case "/start", "/help":
 		helpText := "SyRemote / Headscale 一次性授权 Key 机器人\n\n" +
 			"可用命令：\n" +
-			"/key [设备名] — 生成一个一次性短期入网链接（可粘贴到 SyRemote）\n" +
-			"/quota — 查看当前 24 小时剩余签发额度\n" +
+			"/key [设备名] — 生成一个一次性短期入网链接（可粘贴到 SyRemote）\n"
+		if b.createInviteCode != nil {
+			helpText += "/invite [次数] [小时数] — 生成 SyRemote 账号注册邀请码（默认 1 次，0 小时不过期）\n"
+		}
+		helpText += "/quota — 查看当前 24 小时剩余签发额度\n" +
 			"/help — 显示此帮助\n\n" +
 			fmt.Sprintf("当前 User ID: %d", userID)
 		b.reply(ctx, chatID, msg.MessageID, helpText)
+
+	case "/invite":
+		b.handleInviteCommand(ctx, msg, requester)
 
 	case "/quota":
 		q := b.service.Quota("telegram", requester)
@@ -482,6 +508,91 @@ func (b *TelegramBot) sanitizeError(err error) string {
 	}
 
 	return msg
+}
+
+//nolint:gosmopolitan // Intentional Chinese Telegram bot replies.
+func (b *TelegramBot) handleInviteCommand(ctx context.Context, msg *tgMessage, requester string) {
+	chatID := msg.Chat.ID
+	if b.createInviteCode == nil {
+		b.reply(ctx, chatID, msg.MessageID, "当前未启用 SyRemote 账号注册邀请码功能。")
+
+		return
+	}
+
+	maxUses, ttlHours, ok := parseInviteArgs(msg.Text)
+	if !ok {
+		b.reply(
+			ctx,
+			chatID,
+			msg.MessageID,
+			"参数格式无效。\n用法：/invite [次数] [小时数]\n示例：/invite（1次不过期）、/invite 3 24（3次，24小时有效）",
+		)
+
+		return
+	}
+
+	inv, err := b.createInviteCode(ctx, "telegram:"+requester, maxUses, ttlHours)
+	if err != nil {
+		if errors.Is(err, ErrInviteCodeDisabled) {
+			b.reply(ctx, chatID, msg.MessageID, "当前未启用 SyRemote 账号注册功能（syremote.enabled），无法生成注册邀请码。")
+
+			return
+		}
+
+		log.Warn().
+			Str("component", "key_issuer").
+			Str("channel", "telegram").
+			Str("requester", requester).
+			Str("error", b.sanitizeError(err)).
+			Msg("failed to create syremote invite code")
+		b.reply(ctx, chatID, msg.MessageID, "生成注册邀请码失败，请稍后重试或检查 Headscale 日志。")
+
+		return
+	}
+
+	var sb strings.Builder
+
+	sb.WriteString("已生成 SyRemote 账号注册邀请码：\n\n")
+	fmt.Fprintf(&sb, "邀请码：%s\n", inv.Code)
+	fmt.Fprintf(&sb, "可用次数：%d 次\n", inv.MaxUses)
+
+	if inv.ExpiresAt != nil {
+		fmt.Fprintf(&sb, "过期时间：%s UTC", inv.ExpiresAt.UTC().Format("2006-01-02 15:04:05"))
+	} else {
+		sb.WriteString("有效期：永久有效")
+	}
+
+	b.reply(ctx, chatID, msg.MessageID, sb.String())
+}
+
+func parseInviteArgs(text string) (int, int, bool) {
+	fields := strings.Fields(strings.TrimSpace(text))
+	if len(fields) > 3 {
+		return 0, 0, false
+	}
+
+	maxUses := 1
+	ttlHours := 0
+
+	if len(fields) >= 2 {
+		n, err := strconv.Atoi(fields[1])
+		if err != nil || n < 1 {
+			return 0, 0, false
+		}
+
+		maxUses = n
+	}
+
+	if len(fields) >= 3 {
+		n, err := strconv.Atoi(fields[2])
+		if err != nil || n < 0 {
+			return 0, 0, false
+		}
+
+		ttlHours = n
+	}
+
+	return maxUses, ttlHours, true
 }
 
 func parseTelegramCommand(text string) (string, string) {

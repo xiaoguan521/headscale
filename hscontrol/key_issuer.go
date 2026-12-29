@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/juanfont/headscale/hscontrol/keyissuer"
+	"github.com/juanfont/headscale/hscontrol/syremote"
 	"github.com/juanfont/headscale/hscontrol/types"
 )
 
@@ -177,6 +178,30 @@ func (h *Headscale) initKeyIssuer() error {
 			AllowedUserIDs: allowedUsers,
 			AllowedChatIDs: allowedChats,
 			PollTimeout:    cfg.Telegram.PollTimeout,
+			CreateInviteCode: func(
+				_ context.Context,
+				createdBy string,
+				maxUses int,
+				ttlHours int,
+			) (keyissuer.InviteCodeResult, error) {
+				if h.syremoteSvc == nil {
+					return keyissuer.InviteCodeResult{}, keyissuer.ErrInviteCodeDisabled
+				}
+
+				row, err := h.syremoteSvc.CreateInviteCode(createdBy, syremote.CreateInviteCodeRequest{
+					MaxUses:  maxUses,
+					TTLHours: ttlHours,
+				})
+				if err != nil {
+					return keyissuer.InviteCodeResult{}, err
+				}
+
+				return keyissuer.InviteCodeResult{
+					Code:      row.Code,
+					MaxUses:   row.MaxUses,
+					ExpiresAt: row.ExpiresAt,
+				}, nil
+			},
 		})
 	}
 
