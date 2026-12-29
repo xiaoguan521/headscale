@@ -677,15 +677,61 @@ func (s *Service) ListDevices(acc *Account) ([]DeviceInfo, error) {
 		}
 	}
 
-	out := make([]DeviceInfo, 0, nodes.Len())
-	for _, n := range nodes.All() {
-		info := s.nodeToDeviceInfo(n, assistMap[uint64(n.ID())])
-		if !n.IsTagged() {
-			if binding, err := s.ensureProductBinding(acc, n, info.PartnerID); err == nil && binding != nil {
-				info.DeviceID = binding.DeviceID
-				info.BindingGeneration = binding.Generation
+	bindingMap := make(map[uint64]DeviceNodeBinding, len(nodeIDs))
+	removedProductIDs := make(map[string]bool)
+
+	if len(nodeIDs) > 0 {
+		var bindings []DeviceNodeBinding
+		if err := s.db.Where("node_id IN ? AND revoked_at IS NULL", nodeIDs).
+			Order("generation DESC, id DESC").
+			Find(&bindings).Error; err == nil {
+			deviceIDs := make([]string, 0, len(bindings))
+			for _, b := range bindings {
+				if _, exists := bindingMap[b.NodeID]; !exists {
+					bindingMap[b.NodeID] = b
+					deviceIDs = append(deviceIDs, b.DeviceID)
+				}
+			}
+
+			if len(deviceIDs) > 0 {
+				var prods []ProductDevice
+				if err := s.db.Where("id IN ?", deviceIDs).Find(&prods).Error; err == nil {
+					validProd := make(map[string]bool, len(prods))
+					for _, p := range prods {
+						if p.AccountID == acc.ID && p.RemovedAt == nil {
+							validProd[p.ID] = true
+						} else if p.RemovedAt != nil {
+							removedProductIDs[p.ID] = true
+						}
+					}
+
+					for nid, b := range bindingMap {
+						if !validProd[b.DeviceID] {
+							delete(bindingMap, nid)
+						}
+					}
+				}
 			}
 		}
+	}
+
+	out := make([]DeviceInfo, 0, nodes.Len())
+	for _, n := range nodes.All() {
+		nid := uint64(n.ID())
+		info := s.nodeToDeviceInfo(n, assistMap[nid])
+		if !n.IsTagged() {
+			if b, ok := bindingMap[nid]; ok {
+				info.DeviceID = b.DeviceID
+				info.BindingGeneration = b.Generation
+			} else if !removedProductIDs[fmt.Sprintf("dev_%d_%d", acc.ID, nid)] {
+				// Only bind nodes that do not already have a removed ProductDevice record.
+				if binding, err := s.ensureProductBinding(acc, n, info.PartnerID); err == nil && binding != nil {
+					info.DeviceID = binding.DeviceID
+					info.BindingGeneration = binding.Generation
+				}
+			}
+		}
+
 		out = append(out, info)
 	}
 
@@ -727,17 +773,29 @@ func (s *Service) ensureProductBinding(
 		if displayName == "" {
 			displayName = strings.TrimSpace(node.Hostname())
 		}
+
 		deviceID := fmt.Sprintf("dev_%d_%d", acc.ID, nodeID)
-		prod := ProductDevice{
-			ID:          deviceID,
-			AccountID:   acc.ID,
-			DisplayName: displayName,
-			PartnerID:   strings.TrimSpace(partnerID),
-			CreatedAt:   now,
-			UpdatedAt:   now,
-		}
-		if err := tx.FirstOrCreate(&prod, ProductDevice{ID: deviceID}).Error; err != nil {
-			return err
+		var prod ProductDevice
+		pErr := tx.First(&prod, "id = ?", deviceID).Error
+		if pErr == nil {
+			// G01/G09: Never re-bind a removed product device or hijack another account's device.
+			if prod.RemovedAt != nil || prod.AccountID != acc.ID {
+				return errBindingUnavailable
+			}
+		} else if errors.Is(pErr, gorm.ErrRecordNotFound) {
+			prod = ProductDevice{
+				ID:          deviceID,
+				AccountID:   acc.ID,
+				DisplayName: displayName,
+				PartnerID:   strings.TrimSpace(partnerID),
+				CreatedAt:   now,
+				UpdatedAt:   now,
+			}
+			if err := tx.Create(&prod).Error; err != nil {
+				return err
+			}
+		} else {
+			return pErr
 		}
 
 		binding := DeviceNodeBinding{
@@ -793,36 +851,48 @@ func (s *Service) DeleteDevice(acc *Account, nodeID uint64) error {
 	}
 
 	now := s.now()
-	res := s.db.Model(&AssistGrant{}).
-		Where("(helper_node_id = ? OR target_node_id = ?) AND revoked_at IS NULL", nodeID, nodeID).
-		Update("revoked_at", now)
-	if res.Error != nil {
-		return fmt.Errorf("revoking device assist grants: %w", res.Error)
+
+	err = s.db.Transaction(func(tx *gorm.DB) error {
+		res := tx.Model(&AssistGrant{}).
+			Where("(helper_node_id = ? OR target_node_id = ?) AND revoked_at IS NULL", nodeID, nodeID).
+			Update("revoked_at", now)
+		if res.Error != nil {
+			return fmt.Errorf("revoking device assist grants: %w", res.Error)
+		}
+
+		if err := tx.Where("node_id = ?", nodeID).Delete(&AssistDevice{}).Error; err != nil {
+			return fmt.Errorf("deleting device assist record: %w", err)
+		}
+
+		if err := tx.Model(&DeviceNodeBinding{}).
+			Where("node_id = ? AND revoked_at IS NULL", nodeID).
+			Update("revoked_at", now).Error; err != nil {
+			return fmt.Errorf("revoking device node binding: %w", err)
+		}
+
+		if err := tx.Model(&ProductDevice{}).
+			Where("id = ? AND removed_at IS NULL", fmt.Sprintf("dev_%d_%d", acc.ID, nodeID)).
+			Update("removed_at", now).Error; err != nil {
+			return fmt.Errorf("marking product device removed: %w", err)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return err
 	}
-	if err := s.db.Where("node_id = ?", nodeID).Delete(&AssistDevice{}).Error; err != nil {
-		return fmt.Errorf("deleting device assist record: %w", err)
-	}
-	if err := s.db.Model(&DeviceNodeBinding{}).
-		Where("node_id = ? AND revoked_at IS NULL", nodeID).
-		Update("revoked_at", now).Error; err != nil {
-		return fmt.Errorf("revoking device node binding: %w", err)
-	}
-	if err := s.db.Model(&ProductDevice{}).
-		Where("id = ? AND removed_at IS NULL", fmt.Sprintf("dev_%d_%d", acc.ID, nodeID)).
-		Update("removed_at", now).Error; err != nil {
-		return fmt.Errorf("marking product device removed: %w", err)
-	}
+
+	// G01: Always sync grant cache and network policy even if backend deletion fails
+	// or a retry sees 0 rows updated in the DB.
+	syncErr := s.reloadActiveGrants()
+	s.backend.RefreshAssistPolicy()
 
 	if err := s.backend.DeleteNode(node); err != nil {
 		return fmt.Errorf("deleting device: %w", err)
 	}
 
-	if res.RowsAffected > 0 {
-		if err := s.reloadActiveGrants(); err != nil {
-			return fmt.Errorf("reloading active grants after delete: %w", err)
-		}
-
-		s.backend.RefreshAssistPolicy()
+	if syncErr != nil {
+		return fmt.Errorf("reloading active grants after delete: %w", syncErr)
 	}
 
 	return nil
@@ -867,20 +937,14 @@ func (s *Service) UpdateAssistConfig(acc *Account, req AssistConfigRequest) (*As
 		return nil, err
 	}
 
-	policyDirty := false
+	needsPolicySync := false
 
 	if req.AssistEnabled != nil {
-		prev := dev.AssistEnabled
 		dev.AssistEnabled = *req.AssistEnabled
-		if prev && !dev.AssistEnabled {
-			// Turning OFF assistance revokes all active incoming grants immediately.
-			now := s.now()
-			res := s.db.Model(&AssistGrant{}).
-				Where("target_node_id = ? AND revoked_at IS NULL AND expires_at > ?", dev.NodeID, now).
-				Update("revoked_at", now)
-			if res.RowsAffected > 0 {
-				policyDirty = true
-			}
+		if !dev.AssistEnabled {
+			// G03: Always revoke active incoming grants and sync policy on disable,
+			// including retries when AssistEnabled is already false.
+			needsPolicySync = true
 		}
 	}
 
@@ -926,13 +990,30 @@ func (s *Service) UpdateAssistConfig(acc *Account, req AssistConfigRequest) (*As
 		plainCode = newCode
 	}
 
-	dev.UpdatedAt = s.now()
-	if err := s.db.Save(dev).Error; err != nil {
+	now := s.now()
+	dev.UpdatedAt = now
+
+	err = s.db.Transaction(func(tx *gorm.DB) error {
+		if needsPolicySync {
+			res := tx.Model(&AssistGrant{}).
+				Where("target_node_id = ? AND revoked_at IS NULL AND expires_at > ?", dev.NodeID, now).
+				Update("revoked_at", now)
+			if res.Error != nil {
+				return fmt.Errorf("revoking incoming assist grants: %w", res.Error)
+			}
+		}
+
+		return tx.Save(dev).Error
+	})
+	if err != nil {
 		return nil, err
 	}
 
-	if policyDirty {
-		_ = s.reloadActiveGrants()
+	if needsPolicySync {
+		if err := s.reloadActiveGrants(); err != nil {
+			return nil, fmt.Errorf("reloading active grants after disable: %w", err)
+		}
+
 		s.backend.RefreshAssistPolicy()
 	}
 
@@ -1044,12 +1125,8 @@ func (s *Service) ConnectAssist(acc *Account, req AssistConnectRequest) (*Assist
 		}
 	} else if err != nil {
 		return nil, err
-	} else {
-		grant.ExpiresAt = expiresAt
-		if err := s.db.Save(&grant).Error; err != nil {
-			return nil, err
-		}
 	}
+	// G07: Reuse existing valid grant without silently extending ExpiresAt.
 
 	if err := s.reloadActiveGrants(); err != nil {
 		return nil, err

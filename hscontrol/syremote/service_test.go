@@ -3,6 +3,7 @@ package syremote
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -400,4 +401,167 @@ func TestHTTPHandler_EndToEnd(t *testing.T) {
 	_ = resp.Body.Close()
 
 	require.Equal(t, "hskey-auth-test-onetime-key", enrollResp.AuthKey)
+}
+
+type failOnceDeleteBackend struct {
+	*fakeBackend
+	failDeleteOnce bool
+	deleteCalls    int
+}
+
+func (f *failOnceDeleteBackend) DeleteNode(node types.NodeView) error {
+	f.deleteCalls++
+	if f.failDeleteOnce {
+		f.failDeleteOnce = false
+
+		return errors.New("simulated backend delete failure")
+	}
+
+	return f.fakeBackend.DeleteNode(node)
+}
+
+func TestService_DeleteDeviceFailureAndRetryConsistency(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 4, 15, 10, 0, 0, 0, time.UTC)
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+
+	base := newFakeBackend()
+	backend := &failOnceDeleteBackend{fakeBackend: base, failDeleteOnce: true}
+
+	svc, err := NewService(db, backend, Options{
+		Secret:         []byte("test-secret-key-32-bytes-long-ok"),
+		AssistGrantTTL: 2 * time.Hour,
+		Now:            func() time.Time { return now },
+	})
+	require.NoError(t, err)
+
+	aliceResp, err := svc.Register(RegisterRequest{Username: "alice", Password: "password123"})
+	require.NoError(t, err)
+	bobResp, err := svc.Register(RegisterRequest{Username: "bob", Password: "password123"})
+	require.NoError(t, err)
+
+	aliceAcc, err := svc.AuthenticateToken(aliceResp.Token)
+	require.NoError(t, err)
+	bobAcc, err := svc.AuthenticateToken(bobResp.Token)
+	require.NoError(t, err)
+
+	aliceNode := base.addNode(aliceAcc.HeadscaleUserID, "alice-laptop", "100.64.0.1")
+	bobNode := base.addNode(bobAcc.HeadscaleUserID, "bob-desktop", "100.64.0.2")
+
+	on := true
+	bobAssist, err := svc.UpdateAssistConfig(bobAcc, AssistConfigRequest{
+		NodeID:        uint64(bobNode.ID),
+		AssistEnabled: &on,
+	})
+	require.NoError(t, err)
+
+	// Record an active assist grant between alice -> bob.
+	conn1, err := svc.ConnectAssist(aliceAcc, AssistConnectRequest{
+		HelperNodeID: uint64(aliceNode.ID),
+		PartnerID:    bobAssist.PartnerID,
+		Code:         bobAssist.Code,
+	})
+	require.NoError(t, err)
+	require.Len(t, svc.ActiveGrantPairs(), 1)
+
+	// G07: Reconnecting with the same valid grant reuses it without silently extending ExpiresAt.
+	now = now.Add(10 * time.Minute)
+	conn2, err := svc.ConnectAssist(aliceAcc, AssistConnectRequest{
+		HelperNodeID: uint64(aliceNode.ID),
+		PartnerID:    bobAssist.PartnerID,
+		Code:         bobAssist.Code,
+	})
+	require.NoError(t, err)
+	require.Equal(t, conn1.GrantID, conn2.GrantID)
+	require.Equal(t, conn1.ExpiresAt, conn2.ExpiresAt, "duplicate connect must not extend expiry")
+
+	// 1. Capture bob's product deviceId via ListDevices.
+	devsBefore, err := svc.ListDevices(bobAcc)
+	require.NoError(t, err)
+	require.Len(t, devsBefore, 1)
+	origDeviceID := devsBefore[0].DeviceID
+	require.NotEmpty(t, origDeviceID)
+
+	// 2. First DeleteDevice fails at backend.DeleteNode.
+	err = svc.DeleteDevice(bobAcc, uint64(bobNode.ID))
+	require.Error(t, err)
+
+	// G01: Reading ListDevices after failed delete MUST NOT re-bind the removed device!
+	devsAfterFail, err := svc.ListDevices(bobAcc)
+	require.NoError(t, err)
+	require.Len(t, devsAfterFail, 1)
+	require.Empty(t, devsAfterFail[0].DeviceID, "removed device must not be rebound on ListDevices")
+	require.Equal(t, uint64(0), devsAfterFail[0].BindingGeneration)
+
+	var activeBindings int64
+	require.NoError(t, svc.db.Model(&DeviceNodeBinding{}).
+		Where("node_id = ? AND revoked_at IS NULL", uint64(bobNode.ID)).
+		Count(&activeBindings).Error)
+	require.Equal(t, int64(0), activeBindings, "removed device must have 0 active bindings")
+
+	// ActiveGrantPairs must already be cleared even though backend delete failed.
+	require.Empty(t, svc.ActiveGrantPairs(), "revoked grant cache must be cleared on delete failure")
+
+	// 3. Retry DeleteDevice succeeds and keeps ActiveGrantPairs empty.
+	err = svc.DeleteDevice(bobAcc, uint64(bobNode.ID))
+	require.NoError(t, err)
+	require.Empty(t, svc.ActiveGrantPairs())
+
+	var prod ProductDevice
+	require.NoError(t, svc.db.First(&prod, "id = ?", origDeviceID).Error)
+	require.NotNil(t, prod.RemovedAt)
+}
+
+func TestService_UpdateAssistConfigDisableRetriesPolicySync(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 4, 15, 10, 0, 0, 0, time.UTC)
+	svc, backend := openTestService(t, false, &now)
+
+	aliceResp, err := svc.Register(RegisterRequest{Username: "alice", Password: "password123"})
+	require.NoError(t, err)
+	bobResp, err := svc.Register(RegisterRequest{Username: "bob", Password: "password123"})
+	require.NoError(t, err)
+
+	aliceAcc, err := svc.AuthenticateToken(aliceResp.Token)
+	require.NoError(t, err)
+	bobAcc, err := svc.AuthenticateToken(bobResp.Token)
+	require.NoError(t, err)
+
+	aliceNode := backend.addNode(aliceAcc.HeadscaleUserID, "alice-laptop", "100.64.0.1")
+	bobNode := backend.addNode(bobAcc.HeadscaleUserID, "bob-desktop", "100.64.0.2")
+
+	on := true
+	bobAssist, err := svc.UpdateAssistConfig(bobAcc, AssistConfigRequest{
+		NodeID:        uint64(bobNode.ID),
+		AssistEnabled: &on,
+	})
+	require.NoError(t, err)
+
+	_, err = svc.ConnectAssist(aliceAcc, AssistConnectRequest{
+		HelperNodeID: uint64(aliceNode.ID),
+		PartnerID:    bobAssist.PartnerID,
+		Code:         bobAssist.Code,
+	})
+	require.NoError(t, err)
+	require.Len(t, svc.ActiveGrantPairs(), 1)
+
+	// G03: Simulate DB already marked disabled while stale grant cache remains,
+	// then call UpdateAssistConfig(AssistEnabled=false) again. It must still sync policy.
+	require.NoError(t, svc.db.Model(&AssistDevice{}).
+		Where("node_id = ?", uint64(bobNode.ID)).
+		Update("assist_enabled", false).Error)
+	require.NoError(t, svc.db.Model(&AssistGrant{}).
+		Where("target_node_id = ?", uint64(bobNode.ID)).
+		Update("revoked_at", now).Error)
+
+	off := false
+	_, err = svc.UpdateAssistConfig(bobAcc, AssistConfigRequest{
+		NodeID:        uint64(bobNode.ID),
+		AssistEnabled: &off,
+	})
+	require.NoError(t, err)
+	require.Empty(t, svc.ActiveGrantPairs(), "retry disable must sync grant cache even if already disabled")
 }
