@@ -149,6 +149,7 @@ func (h *Headscale) initSyRemote() error {
 		h.state.DB().DB,
 		stateSyRemoteBackend{h: h},
 		syremote.Options{
+			RelayQuota:        h.relayQuota,
 			Secret:            secretBytes,
 			AdminToken:        adminToken,
 			RequireInviteCode: cfg.RequireInviteCode,

@@ -34,6 +34,7 @@ func (InviteCode) TableName() string { return "syremote_invite_codes" }
 // AssistDevice stores a node's stable 9-digit partner ID and verification code
 // settings for cross-user remote assistance.
 type AssistDevice struct {
+	Revision       uint64     `gorm:"not null;default:1" json:"revision"`
 	NodeID         uint64     `gorm:"primaryKey;autoIncrement:false" json:"nodeId"`
 	PartnerID      string     `gorm:"uniqueIndex;size:16;not null"   json:"partnerId"`
 	AssistEnabled  bool       `gorm:"not null;default:false"         json:"assistEnabled"`

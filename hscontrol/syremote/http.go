@@ -143,7 +143,7 @@ func (h *Handler) handleEnrollDevice(
 
 func (h *Handler) handleListDevices(
 	w http.ResponseWriter,
-	_ *http.Request,
+	r *http.Request,
 	acc *Account,
 ) {
 	devices, err := h.svc.ListDevices(acc)
@@ -153,6 +153,20 @@ func (h *Handler) handleListDevices(
 		return
 	}
 
+	// A ledger read failure is not a switch back to local enforcement.
+	for i := range devices {
+		d := &devices[i]
+		if d.DeviceID == "" {
+			continue
+		}
+		d.QuotaSource = "local"
+		if manager := h.svc.opts.RelayQuota; manager != nil {
+			d.QuotaSource = "server"
+			if status, e := manager.StatusContext(r.Context(), d.ID); e == nil {
+				d.RelayQuota = &status
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"devices": devices,
 	})
@@ -168,7 +182,8 @@ func (h *Handler) handleRenameDevice(w http.ResponseWriter, r *http.Request, acc
 	}
 
 	var req struct {
-		Name string `json:"name"`
+		Name    string            `json:"name"`
+		Binding DeviceExpectation `json:"binding"`
 	}
 
 	err = decodeJSON(w, r, &req)
@@ -178,7 +193,7 @@ func (h *Handler) handleRenameDevice(w http.ResponseWriter, r *http.Request, acc
 		return
 	}
 
-	dev, err := h.svc.RenameDevice(acc, nodeID, req.Name)
+	dev, err := h.svc.RenameDevice(acc, nodeID, req.Name, req.Binding)
 	if err != nil {
 		writeError(w, err)
 
@@ -199,7 +214,14 @@ func (h *Handler) handleDeleteDevice(w http.ResponseWriter, r *http.Request, acc
 		return
 	}
 
-	err = h.svc.DeleteDevice(acc, nodeID)
+	var req struct {
+		Binding DeviceExpectation `json:"binding"`
+	}
+	if err = decodeJSON(w, r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	err = h.svc.DeleteDevice(acc, nodeID, req.Binding)
 	if err != nil {
 		writeError(w, err)
 
