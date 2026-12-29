@@ -75,6 +75,7 @@ func (h *Handler) handleRegister(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req RegisterRequest
+
 	err := decodeJSON(w, r, &req)
 	if err != nil {
 		writeError(w, err)
@@ -101,6 +102,7 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req LoginRequest
+
 	err := decodeJSON(w, r, &req)
 	if err != nil {
 		writeError(w, err)
@@ -139,7 +141,11 @@ func (h *Handler) handleEnrollDevice(
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func (h *Handler) handleListDevices(w http.ResponseWriter, _ *http.Request, acc *Account) {
+func (h *Handler) handleListDevices(
+	w http.ResponseWriter,
+	_ *http.Request,
+	acc *Account,
+) {
 	devices, err := h.svc.ListDevices(acc)
 	if err != nil {
 		writeError(w, err)
@@ -164,6 +170,7 @@ func (h *Handler) handleRenameDevice(w http.ResponseWriter, r *http.Request, acc
 	var req struct {
 		Name string `json:"name"`
 	}
+
 	err = decodeJSON(w, r, &req)
 	if err != nil {
 		writeError(w, err)
@@ -218,7 +225,9 @@ func (h *Handler) handleAssistSelf(w http.ResponseWriter, r *http.Request, acc *
 
 func (h *Handler) handleAssistConfig(w http.ResponseWriter, r *http.Request, acc *Account) {
 	var req AssistConfigRequest
-	if err := decodeJSON(w, r, &req); err != nil {
+
+	err := decodeJSON(w, r, &req)
+	if err != nil {
 		writeError(w, err)
 
 		return
@@ -243,7 +252,9 @@ func (h *Handler) handleAssistConnect(w http.ResponseWriter, r *http.Request, ac
 	}
 
 	var req AssistConnectRequest
-	if err := decodeJSON(w, r, &req); err != nil {
+
+	err := decodeJSON(w, r, &req)
+	if err != nil {
 		writeError(w, err)
 
 		return
@@ -284,7 +295,8 @@ func (h *Handler) handleRevokeGrant(w http.ResponseWriter, r *http.Request, acc 
 		return
 	}
 
-	if err := h.svc.RevokeAssistGrant(acc, grantID); err != nil {
+	err = h.svc.RevokeAssistGrant(acc, grantID)
+	if err != nil {
 		writeError(w, err)
 
 		return
@@ -302,7 +314,9 @@ func (h *Handler) handleCreateInviteCode(w http.ResponseWriter, r *http.Request)
 	}
 
 	var req CreateInviteCodeRequest
-	if err := decodeJSON(w, r, &req); err != nil {
+
+	err = decodeJSON(w, r, &req)
+	if err != nil {
 		writeError(w, err)
 
 		return
@@ -319,14 +333,17 @@ func (h *Handler) handleCreateInviteCode(w http.ResponseWriter, r *http.Request)
 }
 
 func (h *Handler) handleBindAccount(w http.ResponseWriter, r *http.Request) {
-	if _, err := h.authorizeAdmin(r); err != nil {
+	_, err := h.authorizeAdmin(r)
+	if err != nil {
 		writeError(w, err)
 
 		return
 	}
 
 	var req BindAccountRequest
-	if err := decodeJSON(w, r, &req); err != nil {
+
+	err = decodeJSON(w, r, &req)
+	if err != nil {
 		writeError(w, err)
 
 		return
@@ -387,6 +404,7 @@ func (h *Handler) authorizeAdmin(r *http.Request) (string, error) {
 		}
 	}
 
+	//nolint:gosmopolitan
 	return "", apiErr(http.StatusForbidden, "ADMIN_REQUIRED", "需要管理员权限")
 }
 
@@ -403,7 +421,9 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
 	dec := json.NewDecoder(r.Body)
 
-	if err := dec.Decode(dst); err != nil {
+	err := dec.Decode(dst)
+	if err != nil {
+		//nolint:gosmopolitan
 		return apiErr(http.StatusBadRequest, "INVALID_JSON", "请求体格式无效")
 	}
 
@@ -441,6 +461,7 @@ func writeError(w http.ResponseWriter, err error) {
 	}
 
 	writeJSON(w, http.StatusInternalServerError, map[string]any{
+		//nolint:gosmopolitan
 		"error":     "服务器内部错误",
 		"errorCode": "INTERNAL_ERROR",
 	})

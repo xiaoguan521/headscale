@@ -160,7 +160,8 @@ func TestAssistPolicyOverlay_IsolatesAndBridgesSinglePair(t *testing.T) {
 	matched := false
 
 	for i := range b1Matchers {
-		if b1Matchers[i].SrcsContainsIPs(a1Addr) && b1Matchers[i].DestsContainsIP(b1Addr) {
+		if b1Matchers[i].SrcsContainsIPs(a1Addr) &&
+			b1Matchers[i].DestsContainsIP(b1Addr) {
 			matched = true
 			break
 		}

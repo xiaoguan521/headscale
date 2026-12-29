@@ -52,7 +52,11 @@ type Backend interface {
 	GetNodeByID(id types.NodeID) (types.NodeView, bool)
 	RenameNode(id types.NodeID, newName string) (types.NodeView, error)
 	DeleteNode(node types.NodeView) error
-	CreatePreAuthKey(userID types.UserID, expiration time.Time, tags []string) (*types.PreAuthKeyNew, error)
+	CreatePreAuthKey(
+		userID types.UserID,
+		expiration time.Time,
+		tags []string,
+	) (*types.PreAuthKeyNew, error)
 	RefreshAssistPolicy()
 	BaseDomain() string
 	ServerURL() string
@@ -560,6 +564,7 @@ func (s *Service) BindExistingHeadscaleUser(req BindAccountRequest) (*AccountInf
 		acc.PasswordHash = passHash
 		acc.Plan = plan
 		acc.IsAdmin = req.IsAdmin
+
 		if err := s.db.Save(&acc).Error; err != nil {
 			return nil, err
 		}
@@ -637,6 +642,7 @@ func (s *Service) issueAuthResponse(acc *Account) (*AuthResponse, error) {
 
 func (s *Service) EnrollDevice(acc *Account) (*EnrollResponse, error) {
 	exp := s.now().Add(defaultEnrollKeyTTL)
+
 	pak, err := s.backend.CreatePreAuthKey(
 		types.UserID(acc.HeadscaleUserID),
 		exp,
@@ -775,6 +781,7 @@ func (s *Service) ensureProductBinding(
 		}
 
 		deviceID := fmt.Sprintf("dev_%d_%d", acc.ID, nodeID)
+
 		var prod ProductDevice
 		pErr := tx.First(&prod, "id = ?", deviceID).Error
 		if pErr == nil {
@@ -1351,6 +1358,7 @@ func (s *Service) allocateUniquePartnerID() (string, error) {
 
 func (s *Service) listGrantsForAccountNode(acc *Account, filterNodeID uint64) ([]AssistGrantInfo, error) {
 	now := s.now()
+
 	q := s.db.Where("revoked_at IS NULL AND expires_at > ?", now)
 	if filterNodeID > 0 {
 		q = q.Where("(helper_node_id = ? OR target_node_id = ?)", filterNodeID, filterNodeID)

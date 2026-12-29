@@ -396,6 +396,7 @@ func TestHTTPHandler_EndToEnd(t *testing.T) {
 	resp, err = http.DefaultClient.Do(enrollReq)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
+
 	var enrollResp EnrollResponse
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&enrollResp))
 	_ = resp.Body.Close()
@@ -403,8 +404,11 @@ func TestHTTPHandler_EndToEnd(t *testing.T) {
 	require.Equal(t, "hskey-auth-test-onetime-key", enrollResp.AuthKey)
 }
 
+var errSimulatedDeleteFail = errors.New("simulated backend delete failure")
+
 type failOnceDeleteBackend struct {
 	*fakeBackend
+
 	failDeleteOnce bool
 	deleteCalls    int
 }
@@ -414,7 +418,7 @@ func (f *failOnceDeleteBackend) DeleteNode(node types.NodeView) error {
 	if f.failDeleteOnce {
 		f.failDeleteOnce = false
 
-		return errors.New("simulated backend delete failure")
+		return errSimulatedDeleteFail
 	}
 
 	return f.fakeBackend.DeleteNode(node)
