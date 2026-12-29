@@ -61,3 +61,32 @@ type AssistGrant struct {
 }
 
 func (AssistGrant) TableName() string { return "syremote_assist_grants" }
+
+// ProductDevice represents a stable SyRemote product device owned by an Account,
+// decoupled from transient Headscale network node registrations (L3/R09).
+type ProductDevice struct {
+	ID          string     `gorm:"primaryKey;size:64"        json:"deviceId"`
+	AccountID   uint       `gorm:"index;not null"            json:"accountId"`
+	DisplayName string     `gorm:"size:128"                  json:"displayName"`
+	PartnerID   string     `gorm:"index;size:16"             json:"partnerId,omitempty"`
+	RemovedAt   *time.Time `gorm:"index"                     json:"removedAt,omitempty"`
+	CreatedAt   time.Time  `json:"createdAt"`
+	UpdatedAt   time.Time  `json:"updatedAt"`
+}
+
+func (ProductDevice) TableName() string { return "syremote_product_devices" }
+
+// DeviceNodeBinding associates a ProductDevice with a Headscale network Node
+// using an explicit binding generation so re-enrollment and rebinding never
+// silently inherit stale grants or merge ambiguous devices (L3/L4/R09).
+type DeviceNodeBinding struct {
+	ID         uint64     `gorm:"primaryKey"                 json:"id"`
+	DeviceID   string     `gorm:"index;size:64;not null"     json:"deviceId"`
+	NodeID     uint64     `gorm:"index;not null"             json:"nodeId"`
+	NodeKey    string     `gorm:"size:128"                   json:"nodeKey,omitempty"`
+	Generation uint64     `gorm:"not null;default:1"         json:"generation"`
+	BoundAt    time.Time  `gorm:"not null"                   json:"boundAt"`
+	RevokedAt  *time.Time `gorm:"index"                      json:"revokedAt,omitempty"`
+}
+
+func (DeviceNodeBinding) TableName() string { return "syremote_device_bindings" }

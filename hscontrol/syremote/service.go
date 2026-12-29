@@ -137,6 +137,8 @@ func (s *Service) AutoMigrate() error {
 		&InviteCode{},
 		&AssistDevice{},
 		&AssistGrant{},
+		&ProductDevice{},
+		&DeviceNodeBinding{},
 	)
 }
 
@@ -267,15 +269,17 @@ type EnrollResponse struct {
 }
 
 type DeviceInfo struct {
-	ID            uint64     `json:"id"`
-	Hostname      string     `json:"hostname"`
-	GivenName     string     `json:"givenName"`
-	DNSName       string     `json:"dnsName"`
-	NodeKey       string     `json:"nodeKey"`
-	Online        bool       `json:"online"`
-	LastSeen      *time.Time `json:"lastSeen,omitempty"`
-	PartnerID     string     `json:"partnerId,omitempty"`
-	AssistEnabled bool       `json:"assistEnabled"`
+	ID                uint64     `json:"id"`
+	DeviceID          string     `json:"deviceId,omitempty"`
+	BindingGeneration uint64     `json:"bindingGeneration,omitempty"`
+	Hostname          string     `json:"hostname"`
+	GivenName         string     `json:"givenName"`
+	DNSName           string     `json:"dnsName"`
+	NodeKey           string     `json:"nodeKey"`
+	Online            bool       `json:"online"`
+	LastSeen          *time.Time `json:"lastSeen,omitempty"`
+	PartnerID         string     `json:"partnerId,omitempty"`
+	AssistEnabled     bool       `json:"assistEnabled"`
 }
 
 type AssistGrantInfo struct {
@@ -658,10 +662,83 @@ func (s *Service) ListDevices(acc *Account) ([]DeviceInfo, error) {
 
 	out := make([]DeviceInfo, 0, nodes.Len())
 	for _, n := range nodes.All() {
-		out = append(out, s.nodeToDeviceInfo(n, assistMap[uint64(n.ID())]))
+		info := s.nodeToDeviceInfo(n, assistMap[uint64(n.ID())])
+		if !n.IsTagged() {
+			if binding, err := s.ensureProductBinding(acc, n, info.PartnerID); err == nil && binding != nil {
+				info.DeviceID = binding.DeviceID
+				info.BindingGeneration = binding.Generation
+			}
+		}
+		out = append(out, info)
 	}
 
 	return out, nil
+}
+
+// ensureProductBinding returns the active binding for a user-owned, non-tagged
+// Headscale node, creating a new ProductDevice + Generation-1 binding only when
+// none exists. It never merges devices by name, IP, or DNS (L3/R09).
+func (s *Service) ensureProductBinding(
+	acc *Account,
+	node types.NodeView,
+	partnerID string,
+) (*DeviceNodeBinding, error) {
+	if acc == nil || !node.Valid() || node.IsTagged() {
+		return nil, nil
+	}
+
+	nodeID := uint64(node.ID())
+	var result *DeviceNodeBinding
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var existing DeviceNodeBinding
+		qErr := tx.Where("node_id = ? AND revoked_at IS NULL", nodeID).
+			Order("generation DESC, id DESC").
+			First(&existing).Error
+		if qErr == nil {
+			result = &existing
+			return nil
+		}
+		if !errors.Is(qErr, gorm.ErrRecordNotFound) {
+			return qErr
+		}
+
+		now := s.now()
+		displayName := strings.TrimSpace(node.GivenName())
+		if displayName == "" {
+			displayName = strings.TrimSpace(node.Hostname())
+		}
+		deviceID := fmt.Sprintf("dev_%d_%d", acc.ID, nodeID)
+		prod := ProductDevice{
+			ID:          deviceID,
+			AccountID:   acc.ID,
+			DisplayName: displayName,
+			PartnerID:   strings.TrimSpace(partnerID),
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		}
+		if err := tx.FirstOrCreate(&prod, ProductDevice{ID: deviceID}).Error; err != nil {
+			return err
+		}
+
+		binding := DeviceNodeBinding{
+			DeviceID:   prod.ID,
+			NodeID:     nodeID,
+			NodeKey:    node.NodeKey().String(),
+			Generation: 1,
+			BoundAt:    now,
+		}
+		if err := tx.Create(&binding).Error; err != nil {
+			return err
+		}
+
+		result = &binding
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return result, nil
 }
 
 func (s *Service) RenameDevice(acc *Account, nodeID uint64, newName string) (*DeviceInfo, error) {
@@ -698,14 +775,31 @@ func (s *Service) DeleteDevice(acc *Account, nodeID uint64) error {
 	res := s.db.Model(&AssistGrant{}).
 		Where("(helper_node_id = ? OR target_node_id = ?) AND revoked_at IS NULL", nodeID, nodeID).
 		Update("revoked_at", now)
-	_ = s.db.Where("node_id = ?", nodeID).Delete(&AssistDevice{}).Error
+	if res.Error != nil {
+		return fmt.Errorf("revoking device assist grants: %w", res.Error)
+	}
+	if err := s.db.Where("node_id = ?", nodeID).Delete(&AssistDevice{}).Error; err != nil {
+		return fmt.Errorf("deleting device assist record: %w", err)
+	}
+	if err := s.db.Model(&DeviceNodeBinding{}).
+		Where("node_id = ? AND revoked_at IS NULL", nodeID).
+		Update("revoked_at", now).Error; err != nil {
+		return fmt.Errorf("revoking device node binding: %w", err)
+	}
+	if err := s.db.Model(&ProductDevice{}).
+		Where("id = ? AND removed_at IS NULL", fmt.Sprintf("dev_%d_%d", acc.ID, nodeID)).
+		Update("removed_at", now).Error; err != nil {
+		return fmt.Errorf("marking product device removed: %w", err)
+	}
 
 	if err := s.backend.DeleteNode(node); err != nil {
 		return fmt.Errorf("deleting device: %w", err)
 	}
 
 	if res.RowsAffected > 0 {
-		_ = s.reloadActiveGrants()
+		if err := s.reloadActiveGrants(); err != nil {
+			return fmt.Errorf("reloading active grants after delete: %w", err)
+		}
 		s.backend.RefreshAssistPolicy()
 	}
 
@@ -995,6 +1089,12 @@ func (s *Service) RevokeAssistGrant(acc *Account, grantID uint64) error {
 	}
 
 	if grant.RevokedAt != nil {
+		// Idempotent retry: ensure in-memory grant cache and network policy are synced
+		// even if a previous revoke persisted to DB before failing to refresh policy.
+		if err := s.reloadActiveGrants(); err != nil {
+			return err
+		}
+		s.backend.RefreshAssistPolicy()
 		return nil
 	}
 

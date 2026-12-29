@@ -168,24 +168,23 @@ func (o *assistPolicyOverlay) extraFilterRulesForNode(
 	}
 
 	selfID := node.ID()
-	peerIDs := make([]types.NodeID, 0)
+	// Direction-aware peers: pair[0] is helper (initiator), pair[1] is target (controlled).
+	helperPeers := make([]types.NodeID, 0)
+	targetPeers := make([]types.NodeID, 0)
 	for _, pair := range grants {
-		var other types.NodeID
 		switch {
-		case pair[0] == selfID && pair[1] != selfID:
-			other = pair[1]
-		case pair[1] == selfID && pair[0] != selfID:
-			other = pair[0]
-		default:
-			continue
-		}
-
-		if other != 0 && !slices.Contains(peerIDs, other) {
-			peerIDs = append(peerIDs, other)
+		case pair[1] == selfID && pair[0] != selfID && pair[0] != 0:
+			if !slices.Contains(helperPeers, pair[0]) {
+				helperPeers = append(helperPeers, pair[0])
+			}
+		case pair[0] == selfID && pair[1] != selfID && pair[1] != 0:
+			if !slices.Contains(targetPeers, pair[1]) {
+				targetPeers = append(targetPeers, pair[1])
+			}
 		}
 	}
 
-	if len(peerIDs) == 0 {
+	if len(helperPeers) == 0 && len(targetPeers) == 0 {
 		return nil
 	}
 
@@ -202,40 +201,92 @@ func (o *assistPolicyOverlay) extraFilterRulesForNode(
 		return nil
 	}
 
-	selfDstPorts := make([]tailcfg.NetPortRange, 0, len(selfIPs))
-	for _, ip := range selfIPs {
-		selfDstPorts = append(selfDstPorts, tailcfg.NetPortRange{
-			IP:    ip,
-			Ports: tailcfg.PortRangeAny,
-		})
+	buildDstPorts := func(ips []string, ports tailcfg.PortRange) []tailcfg.NetPortRange {
+		out := make([]tailcfg.NetPortRange, 0, len(ips))
+		for _, ip := range ips {
+			out = append(out, tailcfg.NetPortRange{IP: ip, Ports: ports})
+		}
+		return out
 	}
 
-	rules := make([]tailcfg.FilterRule, 0, len(peerIDs)*2)
-	for _, peerID := range peerIDs {
-		peerIPs := o.ipsForNode(peerID)
+	// Narrowed cross-account remote assist ports (L4/R07):
+	// - TCP 443 and 7443 on target for TailRemote HTTPS signaling & web UI.
+	// - UDP 1..65535 for WebRTC ICE/SRTP peer-to-peer media & SCTP data channel.
+	// Unrelated TCP services (SSH 22, SMB 445, RDP 3389, etc.) are NOT granted.
+	tcp443 := tailcfg.PortRange{First: 443, Last: 443}
+	tcp7443 := tailcfg.PortRange{First: 7443, Last: 7443}
+	udpAll := tailcfg.PortRange{First: 1, Last: 65535}
+	tcpProto := []int{6} // IPProto TCP
+	udpProto := []int{17} // IPProto UDP
+
+	rules := make([]tailcfg.FilterRule, 0, (len(helperPeers)+len(targetPeers))*3)
+
+	// Incoming rules when self is the target (controlled host): allow helper -> self.
+	for _, helperID := range helperPeers {
+		peerIPs := o.ipsForNode(helperID)
 		if len(peerIPs) == 0 {
 			continue
 		}
 
-		// Incoming rule on this node: allow all traffic from granted peer -> self.
+		rules = append(rules,
+			tailcfg.FilterRule{
+				SrcIPs:   slices.Clone(peerIPs),
+				DstPorts: buildDstPorts(selfIPs, tcp443),
+				IPProto:  slices.Clone(tcpProto),
+			},
+			tailcfg.FilterRule{
+				SrcIPs:   slices.Clone(peerIPs),
+				DstPorts: buildDstPorts(selfIPs, tcp7443),
+				IPProto:  slices.Clone(tcpProto),
+			},
+			tailcfg.FilterRule{
+				SrcIPs:   slices.Clone(peerIPs),
+				DstPorts: buildDstPorts(selfIPs, udpAll),
+				IPProto:  slices.Clone(udpProto),
+			},
+		)
+
+		if bidirectional {
+			rules = append(rules, tailcfg.FilterRule{
+				SrcIPs:   slices.Clone(selfIPs),
+				DstPorts: buildDstPorts(peerIPs, udpAll),
+				IPProto:  slices.Clone(udpProto),
+			})
+		}
+	}
+
+	// Rules when self is the helper (initiator): allow UDP return/ICE from target -> self,
+	// without exposing helper's TCP ports to the target.
+	for _, targetID := range targetPeers {
+		peerIPs := o.ipsForNode(targetID)
+		if len(peerIPs) == 0 {
+			continue
+		}
+
 		rules = append(rules, tailcfg.FilterRule{
 			SrcIPs:   slices.Clone(peerIPs),
-			DstPorts: slices.Clone(selfDstPorts),
+			DstPorts: buildDstPorts(selfIPs, udpAll),
+			IPProto:  slices.Clone(udpProto),
 		})
 
 		if bidirectional {
-			peerDstPorts := make([]tailcfg.NetPortRange, 0, len(peerIPs))
-			for _, ip := range peerIPs {
-				peerDstPorts = append(peerDstPorts, tailcfg.NetPortRange{
-					IP:    ip,
-					Ports: tailcfg.PortRangeAny,
-				})
-			}
-
-			rules = append(rules, tailcfg.FilterRule{
-				SrcIPs:   slices.Clone(selfIPs),
-				DstPorts: peerDstPorts,
-			})
+			rules = append(rules,
+				tailcfg.FilterRule{
+					SrcIPs:   slices.Clone(selfIPs),
+					DstPorts: buildDstPorts(peerIPs, tcp443),
+					IPProto:  slices.Clone(tcpProto),
+				},
+				tailcfg.FilterRule{
+					SrcIPs:   slices.Clone(selfIPs),
+					DstPorts: buildDstPorts(peerIPs, tcp7443),
+					IPProto:  slices.Clone(tcpProto),
+				},
+				tailcfg.FilterRule{
+					SrcIPs:   slices.Clone(selfIPs),
+					DstPorts: buildDstPorts(peerIPs, udpAll),
+					IPProto:  slices.Clone(udpProto),
+				},
+			)
 		}
 	}
 

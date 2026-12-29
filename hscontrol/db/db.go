@@ -237,6 +237,8 @@ func newHeadscaleDatabase(
 				"syremote_invite_codes",
 				"syremote_assist_devices",
 				"syremote_assist_grants",
+				"syremote_product_devices",
+				"syremote_device_bindings",
 			},
 		}
 
