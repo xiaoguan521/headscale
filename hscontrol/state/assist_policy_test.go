@@ -92,19 +92,59 @@ func TestAssistPolicyOverlay_IsolatesAndBridgesSinglePair(t *testing.T) {
 	// - No PortRangeAny, SSH(22), SMB(445), or RDP(3389) granted.
 	b1Rules, err := overlay.FilterForNode(b1.View())
 	require.NoError(t, err)
-	require.True(t, hasProtoPortRule(b1Rules, "100.64.0.10", "100.64.0.20", 6, 443), "helper->target TCP 443 must be allowed")
-	require.True(t, hasProtoPortRule(b1Rules, "100.64.0.10", "100.64.0.20", 6, 7443), "helper->target TCP 7443 must be allowed")
-	require.True(t, hasProtoPortRule(b1Rules, "100.64.0.10", "100.64.0.20", 17, 50000), "helper->target UDP WebRTC must be allowed")
-	require.False(t, hasProtoPortRule(b1Rules, "100.64.0.10", "100.64.0.20", 6, 22), "helper->target TCP 22 must NOT be allowed")
-	require.False(t, hasProtoPortRule(b1Rules, "100.64.0.10", "100.64.0.20", 6, 3389), "helper->target TCP 3389 must NOT be allowed")
-	require.False(t, hasAllowRule(b1Rules, "100.64.0.10", "100.64.0.20"), "must NOT grant PortRangeAny")
-	require.False(t, hasProtoPortRule(b1Rules, "100.64.0.11", "100.64.0.20", 6, 443), "ungranted Alice node must stay blocked")
+	require.True(
+		t,
+		hasProtoPortRule(b1Rules, "100.64.0.10", "100.64.0.20", 6, 443),
+		"helper->target TCP 443 must be allowed",
+	)
+	require.True(
+		t,
+		hasProtoPortRule(b1Rules, "100.64.0.10", "100.64.0.20", 6, 7443),
+		"helper->target TCP 7443 must be allowed",
+	)
+	require.True(
+		t,
+		hasProtoPortRule(b1Rules, "100.64.0.10", "100.64.0.20", 17, 50000),
+		"helper->target UDP WebRTC must be allowed",
+	)
+	require.False(
+		t,
+		hasProtoPortRule(b1Rules, "100.64.0.10", "100.64.0.20", 6, 22),
+		"helper->target TCP 22 must NOT be allowed",
+	)
+	require.False(
+		t,
+		hasProtoPortRule(b1Rules, "100.64.0.10", "100.64.0.20", 6, 3389),
+		"helper->target TCP 3389 must NOT be allowed",
+	)
+	require.False(
+		t,
+		hasAllowRule(b1Rules, "100.64.0.10", "100.64.0.20"),
+		"must NOT grant PortRangeAny",
+	)
+	require.False(
+		t,
+		hasProtoPortRule(b1Rules, "100.64.0.11", "100.64.0.20", 6, 443),
+		"ungranted Alice node must stay blocked",
+	)
 
 	a1Rules, err := overlay.FilterForNode(a1.View())
 	require.NoError(t, err)
-	require.True(t, hasProtoPortRule(a1Rules, "100.64.0.20", "100.64.0.10", 17, 50000), "target->helper UDP return/ICE must be allowed")
-	require.False(t, hasProtoPortRule(a1Rules, "100.64.0.20", "100.64.0.10", 6, 443), "target->helper inbound TCP must NOT be allowed")
-	require.False(t, hasAllowRule(a1Rules, "100.64.0.20", "100.64.0.10"), "must NOT grant PortRangeAny on helper")
+	require.True(
+		t,
+		hasProtoPortRule(a1Rules, "100.64.0.20", "100.64.0.10", 17, 50000),
+		"target->helper UDP return/ICE must be allowed",
+	)
+	require.False(
+		t,
+		hasProtoPortRule(a1Rules, "100.64.0.20", "100.64.0.10", 6, 443),
+		"target->helper inbound TCP must NOT be allowed",
+	)
+	require.False(
+		t,
+		hasAllowRule(a1Rules, "100.64.0.20", "100.64.0.10"),
+		"must NOT grant PortRangeAny on helper",
+	)
 
 	a2Rules, err := overlay.FilterForNode(a2.View())
 	require.NoError(t, err)
@@ -114,6 +154,7 @@ func TestAssistPolicyOverlay_IsolatesAndBridgesSinglePair(t *testing.T) {
 	b1Matchers, err := overlay.MatchersForNode(b1.View())
 	require.NoError(t, err)
 	require.NotEmpty(t, b1Matchers)
+
 	a1Addr := netip.MustParseAddr("100.64.0.10")
 	b1Addr := netip.MustParseAddr("100.64.0.20")
 	matched := false
@@ -163,6 +204,7 @@ func hasProtoPortRule(rules []tailcfg.FilterRule, srcIP, dstIP string, proto int
 		if !slices.Contains(r.SrcIPs, srcIP) {
 			continue
 		}
+
 		if len(r.IPProto) > 0 && !slices.Contains(r.IPProto, proto) {
 			continue
 		}

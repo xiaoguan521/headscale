@@ -104,6 +104,7 @@ func (f *fakeBackend) ListNodesByUser(id types.UserID) views.Slice[types.NodeVie
 	defer f.mu.Unlock()
 
 	var list types.Nodes
+
 	for _, n := range f.nodes {
 		if n.UserID != nil && *n.UserID == uint(id) {
 			list = append(list, n)
@@ -274,6 +275,7 @@ func TestService_MultiUserAndRemoteAssistFlow(t *testing.T) {
 			Code:         "000000",
 		})
 		require.Error(t, cErr)
+
 		var ae *APIError
 		require.ErrorAs(t, cErr, &ae)
 		require.Equal(t, "INVALID_CODE", ae.Code, "attempt %d", i+1)
@@ -285,6 +287,7 @@ func TestService_MultiUserAndRemoteAssistFlow(t *testing.T) {
 		PartnerID:    bobAssist.PartnerID,
 		Code:         bobAssist.Code,
 	})
+
 	var lockErr *APIError
 	require.ErrorAs(t, err, &lockErr)
 	require.Equal(t, "CODE_LOCKED", lockErr.Code)
@@ -351,13 +354,14 @@ func TestHTTPHandler_EndToEnd(t *testing.T) {
 
 	// Bind existing user with admin token.
 	//nolint:gosec
-	bindBody, _ := json.Marshal(BindAccountRequest{
+	bindBody, err := json.Marshal(BindAccountRequest{
 		Username:          "xiaochen",
 		Password:          "secret123",
 		HeadscaleUserName: "xiaochen",
 		Plan:              "pro",
 		IsAdmin:           true,
 	})
+	require.NoError(t, err)
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/admin/bind-account", bytes.NewReader(bindBody))
 	require.NoError(t, err)
 	req.Header.Set("X-SyRemote-Admin-Token", "test-admin-token")
@@ -368,13 +372,15 @@ func TestHTTPHandler_EndToEnd(t *testing.T) {
 
 	// Login and fetch devices.
 	//nolint:gosec
-	loginBody, _ := json.Marshal(LoginRequest{Username: "xiaochen", Password: "secret123"})
+	loginBody, err := json.Marshal(LoginRequest{Username: "xiaochen", Password: "secret123"})
+	require.NoError(t, err)
 	loginReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/auth/login", bytes.NewReader(loginBody))
 	require.NoError(t, err)
 	loginReq.Header.Set("Content-Type", "application/json")
 	resp, err = http.DefaultClient.Do(loginReq)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
+
 	var authResp AuthResponse
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&authResp))
 	_ = resp.Body.Close()

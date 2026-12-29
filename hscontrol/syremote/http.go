@@ -101,7 +101,8 @@ func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req LoginRequest
-	if err := decodeJSON(w, r, &req); err != nil {
+	err := decodeJSON(w, r, &req)
+	if err != nil {
 		writeError(w, err)
 
 		return
@@ -123,7 +124,11 @@ func (h *Handler) handleMe(w http.ResponseWriter, _ *http.Request, acc *Account)
 	})
 }
 
-func (h *Handler) handleEnrollDevice(w http.ResponseWriter, _ *http.Request, acc *Account) {
+func (h *Handler) handleEnrollDevice(
+	w http.ResponseWriter,
+	_ *http.Request,
+	acc *Account,
+) {
 	resp, err := h.svc.EnrollDevice(acc)
 	if err != nil {
 		writeError(w, err)
@@ -159,7 +164,8 @@ func (h *Handler) handleRenameDevice(w http.ResponseWriter, r *http.Request, acc
 	var req struct {
 		Name string `json:"name"`
 	}
-	if err := decodeJSON(w, r, &req); err != nil {
+	err = decodeJSON(w, r, &req)
+	if err != nil {
 		writeError(w, err)
 
 		return
@@ -186,7 +192,8 @@ func (h *Handler) handleDeleteDevice(w http.ResponseWriter, r *http.Request, acc
 		return
 	}
 
-	if err := h.svc.DeleteDevice(acc, nodeID); err != nil {
+	err = h.svc.DeleteDevice(acc, nodeID)
+	if err != nil {
 		writeError(w, err)
 
 		return
@@ -229,6 +236,7 @@ func (h *Handler) handleAssistConfig(w http.ResponseWriter, r *http.Request, acc
 
 func (h *Handler) handleAssistConnect(w http.ResponseWriter, r *http.Request, acc *Account) {
 	if !h.authLimits.allow("assist:"+clientIP(r), h.svc.now()) {
+		//nolint:gosmopolitan
 		writeError(w, apiErr(http.StatusTooManyRequests, "RATE_LIMITED", "请求过于频繁，请稍后再试"))
 
 		return
@@ -270,6 +278,7 @@ func (h *Handler) handleAssistGrants(w http.ResponseWriter, r *http.Request, acc
 func (h *Handler) handleRevokeGrant(w http.ResponseWriter, r *http.Request, acc *Account) {
 	grantID, err := parseUintParam(r, "id")
 	if err != nil {
+		//nolint:gosmopolitan
 		writeError(w, apiErr(http.StatusBadRequest, "INVALID_GRANT_ID", "无效的协助连接 ID"))
 
 		return
@@ -343,6 +352,7 @@ func (h *Handler) withAuth(
 	return func(w http.ResponseWriter, r *http.Request) {
 		token := extractBearer(r)
 		if token == "" {
+			//nolint:gosmopolitan
 			writeError(w, apiErr(http.StatusUnauthorized, "UNAUTHORIZED", "请先登录账号"))
 
 			return

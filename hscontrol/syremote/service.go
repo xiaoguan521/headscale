@@ -410,6 +410,7 @@ func (s *Service) Register(req RegisterRequest) (*AuthResponse, error) {
 	inviteCode := strings.ToUpper(strings.TrimSpace(req.InviteCode))
 
 	var inviteRow *InviteCode
+
 	if s.opts.RequireInviteCode || inviteCode != "" {
 		if inviteCode == "" {
 			return nil, apiErr(http.StatusForbidden, "INVITE_REQUIRED", "当前服务器需要邀请码才能注册")
@@ -532,6 +533,7 @@ func (s *Service) BindExistingHeadscaleUser(req BindAccountRequest) (*AccountInf
 	if displayName == "" {
 		displayName = hsUser.DisplayName
 	}
+
 	if displayName == "" {
 		displayName = username
 	}
@@ -715,6 +717,7 @@ func (s *Service) ensureProductBinding(
 
 			return nil
 		}
+
 		if !errors.Is(qErr, gorm.ErrRecordNotFound) {
 			return qErr
 		}
@@ -818,6 +821,7 @@ func (s *Service) DeleteDevice(acc *Account, nodeID uint64) error {
 		if err := s.reloadActiveGrants(); err != nil {
 			return fmt.Errorf("reloading active grants after delete: %w", err)
 		}
+
 		s.backend.RefreshAssistPolicy()
 	}
 
@@ -1286,6 +1290,7 @@ func (s *Service) listGrantsForAccountNode(acc *Account, filterNodeID uint64) ([
 	for _, g := range rows {
 		direction := "outgoing"
 		peerNodeID := g.TargetNodeID
+
 		if filterNodeID > 0 {
 			if g.TargetNodeID == filterNodeID {
 				direction = "incoming"
@@ -1340,6 +1345,7 @@ func (s *Service) nodeDNSName(n types.NodeView) string {
 	}
 
 	base := strings.Trim(strings.TrimSpace(s.backend.BaseDomain()), ".")
+
 	if label == "" {
 		return ""
 	}
@@ -1358,6 +1364,7 @@ func (s *Service) nodeToDeviceInfo(n types.NodeView, assist AssistDevice) Device
 	}
 
 	var lastSeen *time.Time
+
 	if ts, ok := n.LastSeen().GetOk(); ok && !ts.IsZero() {
 		t := ts
 		lastSeen = &t

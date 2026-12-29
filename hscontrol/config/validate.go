@@ -1669,7 +1669,8 @@ func validateSyRemote(c *types.Config, v *configValidator) {
 		maxAssistTTL = 24 * time.Hour
 	)
 
-	if sr.AssistGrantTTL != 0 && (sr.AssistGrantTTL < minAssistTTL || sr.AssistGrantTTL > maxAssistTTL) {
+	if sr.AssistGrantTTL != 0 &&
+		(sr.AssistGrantTTL < minAssistTTL || sr.AssistGrantTTL > maxAssistTTL) {
 		add(
 			"syremote.assist_grant_ttl must be between 5m and 24h",
 			`set syremote.assist_grant_ttl to a bounded duration such as "2h"`,

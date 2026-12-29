@@ -98,6 +98,7 @@ func (c *tokenCodec) verify(token string, now time.Time) (tokenClaims, error) {
 	}
 
 	var claims tokenClaims
+
 	err = json.Unmarshal(raw, &claims)
 	if err != nil {
 		return tokenClaims{}, errInvalidToken
@@ -129,6 +130,7 @@ func (c *tokenCodec) encryptCode(plain string) (string, error) {
 	}
 
 	nonce := make([]byte, gcm.NonceSize())
+
 	_, err = io.ReadFull(rand.Reader, nonce)
 	if err != nil {
 		return "", err
@@ -160,6 +162,7 @@ func (c *tokenCodec) decryptCode(encoded string) (string, error) {
 	}
 
 	nonce, ciphertext := raw[:gcm.NonceSize()], raw[gcm.NonceSize():]
+
 	plain, err := gcm.Open(nil, nonce, ciphertext, nil)
 	if err != nil {
 		return "", errDecryptCode
@@ -219,6 +222,7 @@ func randomDigits(n int, nonZeroFirst bool) (string, error) {
 
 func randomInviteCode() (string, error) {
 	const alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+
 	maxVal := big.NewInt(int64(len(alphabet)))
 
 	chunk := func(n int) (string, error) {
