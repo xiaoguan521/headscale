@@ -88,11 +88,12 @@ type Service struct {
 }
 
 var (
-	errDatabaseNil        = errors.New("syremote: database is nil")
-	errBackendNil         = errors.New("syremote: backend is nil")
-	errTokenSecretEmpty   = errors.New("syremote: token secret is empty")
-	errBindingUnavailable = errors.New("syremote: node is not eligible for product binding")
-	errPartnerIDExhausted = errors.New("exhausted partner ID allocation attempts")
+	errDatabaseNil            = errors.New("syremote: database is nil")
+	errBackendNil             = errors.New("syremote: backend is nil")
+	errTokenSecretEmpty       = errors.New("syremote: token secret is empty")
+	errBindingUnavailable     = errors.New("syremote: node is not eligible for product binding")
+	errPartnerIDExhausted     = errors.New("exhausted partner ID allocation attempts")
+	errDuplicateActiveBinding = errors.New("syremote: duplicate active node bindings detected")
 )
 
 // NewService constructs and migrates a SyRemote [Service].
@@ -143,7 +144,7 @@ func NewService(db *gorm.DB, backend Backend, opts Options) (*Service, error) {
 }
 
 // AutoMigrate creates or updates SyRemote's namespaced tables and enforces
-// at most one active node binding per Headscale node (A05/R09).
+// at most one active node binding per Headscale node (A05/C02/R09).
 func (s *Service) AutoMigrate() error {
 	if err := s.db.AutoMigrate(
 		&Account{},
@@ -154,6 +155,36 @@ func (s *Service) AutoMigrate() error {
 		&DeviceNodeBinding{},
 	); err != nil {
 		return err
+	}
+
+	// C02: Detect pre-existing duplicate active bindings before creating the unique index.
+	// Never silently delete rows or pick an arbitrary winner.
+	type dupRow struct {
+		NodeID uint64
+		Cnt    int64
+	}
+
+	var dups []dupRow
+	if err := s.db.Model(&DeviceNodeBinding{}).
+		Select("node_id, COUNT(*) AS cnt").
+		Where("revoked_at IS NULL").
+		Group("node_id").
+		Having("COUNT(*) > 1").
+		Scan(&dups).Error; err != nil {
+		return fmt.Errorf("checking duplicate active node bindings: %w", err)
+	}
+
+	if len(dups) > 0 {
+		ids := make([]string, 0, len(dups))
+		for _, d := range dups {
+			ids = append(ids, fmt.Sprintf("%d(x%d)", d.NodeID, d.Cnt))
+		}
+
+		return fmt.Errorf(
+			"%w: %s — revoke stale bindings before retrying migration",
+			errDuplicateActiveBinding,
+			strings.Join(ids, ", "),
+		)
 	}
 
 	return s.db.Exec(
@@ -770,8 +801,15 @@ func (s *Service) ListDevices(acc *Account) ([]DeviceInfo, error) {
 		info := s.nodeToDeviceInfo(n, assistMap[nid])
 		if !n.IsTagged() {
 			if b, ok := bindingMap[nid]; ok {
-				info.DeviceID = b.DeviceID
-				info.BindingGeneration = b.Generation
+				// C04: Reject returning a binding whose recorded NodeKey no longer matches the current node.
+				curKey := strings.TrimSpace(n.NodeKey().String())
+				storedKey := strings.TrimSpace(b.NodeKey)
+				if storedKey != "" && curKey != "" && !strings.EqualFold(storedKey, curKey) {
+					skipBindNodeIDs[nid] = true
+				} else {
+					info.DeviceID = b.DeviceID
+					info.BindingGeneration = b.Generation
+				}
 			} else if !skipBindNodeIDs[nid] {
 				if binding, err := s.ensureProductBinding(acc, n, info.PartnerID); err == nil && binding != nil {
 					info.DeviceID = binding.DeviceID
@@ -818,6 +856,13 @@ func (s *Service) ensureProductBinding(
 			}
 
 			if existingProd.AccountID != acc.ID || existingProd.RemovedAt != nil {
+				return errBindingUnavailable
+			}
+
+			// C04: Do not return a binding whose stored NodeKey disagrees with current node identity.
+			curKey := strings.TrimSpace(node.NodeKey().String())
+			storedKey := strings.TrimSpace(existing.NodeKey)
+			if storedKey != "" && curKey != "" && !strings.EqualFold(storedKey, curKey) {
 				return errBindingUnavailable
 			}
 
@@ -1038,10 +1083,48 @@ func (s *Service) GetAssistSelf(acc *Account, nodeID uint64, nodeKey string) (*A
 	}, nil
 }
 
+func (s *Service) isNodeRemoving(accountID uint, nodeID uint64) (bool, error) {
+	if nodeID == 0 {
+		return false, nil
+	}
+
+	if accountID > 0 {
+		var count int64
+		err := s.db.Model(&ProductDevice{}).
+			Where("id = ? AND removed_at IS NOT NULL", fmt.Sprintf("dev_%d_%d", accountID, nodeID)).
+			Count(&count).Error
+		if err != nil {
+			return false, err
+		}
+
+		if count > 0 {
+			return true, nil
+		}
+	}
+
+	return false, nil
+}
+
 func (s *Service) UpdateAssistConfig(acc *Account, req AssistConfigRequest) (*AssistSelfResponse, error) {
 	node, err := s.resolveOwnedNode(acc, req.NodeID, req.NodeKey)
 	if err != nil {
 		return nil, err
+	}
+
+	// C03: Reject re-enabling remote assist on a node marked as removing.
+	if req.AssistEnabled != nil && *req.AssistEnabled {
+		removing, rErr := s.isNodeRemoving(acc.ID, uint64(node.ID()))
+		if rErr != nil {
+			return nil, rErr
+		}
+
+		if removing {
+			return nil, apiErr(
+				http.StatusConflict,
+				"DEVICE_REMOVING",
+				"该设备正在移除中，请先完成删除后再操作",
+			)
+		}
 	}
 
 	dev, plainCode, err := s.ensureAssistDevice(uint64(node.ID()))
@@ -1178,6 +1261,25 @@ func (s *Service) ConnectAssist(acc *Account, req AssistConnectRequest) (*Assist
 		return nil, apiErr(http.StatusNotFound, "TARGET_OFFLINE", "目标设备已离线或不存在")
 	}
 
+	targetUID := uint(0)
+	if uid, ok := targetNode.UserID().GetOk(); ok {
+		targetUID = uid
+	}
+
+	// C03 defense-in-depth: never issue a new assist grant targeting a node marked as removing.
+	var targetAcc Account
+	if err := s.db.Where("headscale_user_id = ?", targetUID).First(&targetAcc).Error; err == nil {
+		if removing, rErr := s.isNodeRemoving(targetAcc.ID, uint64(targetNode.ID())); rErr != nil {
+			return nil, rErr
+		} else if removing {
+			return nil, apiErr(
+				http.StatusConflict,
+				"DEVICE_REMOVING",
+				"目标设备正在移除中，无法发起远程协助",
+			)
+		}
+	}
+
 	now := s.now()
 	if targetDev.LockedUntil != nil && targetDev.LockedUntil.After(now) {
 		return nil, apiErr(
@@ -1206,11 +1308,6 @@ func (s *Service) ConnectAssist(acc *Account, req AssistConnectRequest) (*Assist
 		targetDev.LockedUntil = nil
 		targetDev.UpdatedAt = now
 		_ = s.db.Save(&targetDev).Error
-	}
-
-	targetUID := uint(0)
-	if uid, ok := targetNode.UserID().GetOk(); ok {
-		targetUID = uid
 	}
 
 	expiresAt := now.Add(s.opts.AssistGrantTTL)

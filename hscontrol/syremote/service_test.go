@@ -707,3 +707,105 @@ func TestService_A05_OwnershipConflictNeverReturnsBinding(t *testing.T) {
 	require.Equal(t, uint64(0), devsAfter[0].BindingGeneration)
 	require.Equal(t, uint64(bobNode.ID), devsAfter[0].ID)
 }
+
+func TestService_C02_AutoMigrateDetectsDuplicateActiveBindings(t *testing.T) {
+	t.Parallel()
+
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+
+	// Simulate legacy schema WITHOUT the partial unique index.
+	require.NoError(t, db.AutoMigrate(&Account{}, &InviteCode{}, &AssistDevice{}, &AssistGrant{}, &ProductDevice{}, &DeviceNodeBinding{}))
+	now := time.Date(2026, 4, 15, 10, 0, 0, 0, time.UTC)
+
+	// Insert two active (unrevoked) bindings for the same node_id.
+	require.NoError(t, db.Create(&DeviceNodeBinding{DeviceID: "dev_a", NodeID: 777, Generation: 1, BoundAt: now}).Error)
+	require.NoError(t, db.Create(&DeviceNodeBinding{DeviceID: "dev_b", NodeID: 777, Generation: 1, BoundAt: now}).Error)
+
+	// NewService / AutoMigrate must fail clearly with duplicate binding conflict report (NOT silent drop).
+	_, err = NewService(db, newFakeBackend(), Options{
+		Secret: []byte("test-secret-key-32-bytes-long-ok"),
+		Now:    func() time.Time { return now },
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "duplicate active node bindings")
+	require.Contains(t, err.Error(), "777")
+
+	// Revoke one historical duplicate; AutoMigrate must now succeed and enforce the unique index.
+	require.NoError(t, db.Model(&DeviceNodeBinding{}).
+		Where("device_id = ? AND node_id = ?", "dev_a", 777).
+		Update("revoked_at", now).Error)
+	_, err = NewService(db, newFakeBackend(), Options{
+		Secret: []byte("test-secret-key-32-bytes-long-ok"),
+		Now:    func() time.Time { return now },
+	})
+	require.NoError(t, err)
+}
+
+func TestService_C03_DeletingNodeRejectsReEnableAssist(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 4, 15, 10, 0, 0, 0, time.UTC)
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+
+	base := newFakeBackend()
+	backend := &failOnceDeleteBackend{fakeBackend: base, failDeleteOnce: true}
+	svc, err := NewService(db, backend, Options{
+		Secret:         []byte("test-secret-key-32-bytes-long-ok"),
+		AssistGrantTTL: 2 * time.Hour,
+		Now:            func() time.Time { return now },
+	})
+	require.NoError(t, err)
+
+	bobResp, err := svc.Register(RegisterRequest{Username: "bob", Password: "password123"})
+	require.NoError(t, err)
+	bobAcc, err := svc.AuthenticateToken(bobResp.Token)
+	require.NoError(t, err)
+	bobNode := base.addNode(bobAcc.HeadscaleUserID, "bob-pc", "100.64.0.2")
+
+	// First delete fails at backend, leaving node in removing tombstone state.
+	err = svc.DeleteDevice(bobAcc, uint64(bobNode.ID))
+	require.Error(t, err)
+
+	// Re-enabling assist on a removing node must be rejected.
+	on := true
+	_, err = svc.UpdateAssistConfig(bobAcc, AssistConfigRequest{
+		NodeID:        uint64(bobNode.ID),
+		AssistEnabled: &on,
+	})
+	require.Error(t, err)
+
+	var ae *APIError
+	require.ErrorAs(t, err, &ae)
+	require.Equal(t, "DEVICE_REMOVING", ae.Code)
+}
+
+func TestService_C04_NodeKeyMismatchDoesNotReturnBinding(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 4, 15, 10, 0, 0, 0, time.UTC)
+	svc, backend := openTestService(t, false, &now)
+
+	bobResp, err := svc.Register(RegisterRequest{Username: "bob", Password: "password123"})
+	require.NoError(t, err)
+	bobAcc, err := svc.AuthenticateToken(bobResp.Token)
+	require.NoError(t, err)
+	bobNode := backend.addNode(bobAcc.HeadscaleUserID, "bob-pc", "100.64.0.2")
+
+	devsBefore, err := svc.ListDevices(bobAcc)
+	require.NoError(t, err)
+	require.Len(t, devsBefore, 1)
+	require.NotEmpty(t, devsBefore[0].DeviceID)
+
+	// Mutate stored binding node_key to a historical/mismatched value while keeping node_id & owner.
+	require.NoError(t, svc.db.Model(&DeviceNodeBinding{}).
+		Where("node_id = ?", uint64(bobNode.ID)).
+		Update("node_key", "nodekey:stale-old-key").Error)
+
+	devsAfter, err := svc.ListDevices(bobAcc)
+	require.NoError(t, err)
+	require.Len(t, devsAfter, 1)
+	require.Empty(t, devsAfter[0].DeviceID, "mismatched node_key must not return original deviceId")
+	require.Equal(t, uint64(0), devsAfter[0].BindingGeneration)
+}
