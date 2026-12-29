@@ -142,16 +142,24 @@ func NewService(db *gorm.DB, backend Backend, opts Options) (*Service, error) {
 	return s, nil
 }
 
-// AutoMigrate creates or updates SyRemote's namespaced tables.
+// AutoMigrate creates or updates SyRemote's namespaced tables and enforces
+// at most one active node binding per Headscale node (A05/R09).
 func (s *Service) AutoMigrate() error {
-	return s.db.AutoMigrate(
+	if err := s.db.AutoMigrate(
 		&Account{},
 		&InviteCode{},
 		&AssistDevice{},
 		&AssistGrant{},
 		&ProductDevice{},
 		&DeviceNodeBinding{},
-	)
+	); err != nil {
+		return err
+	}
+
+	return s.db.Exec(
+		"CREATE UNIQUE INDEX IF NOT EXISTS idx_syremote_active_node_binding " +
+			"ON syremote_device_bindings (node_id) WHERE revoked_at IS NULL",
+	).Error
 }
 
 // ActiveGrantPairs returns a snapshot of currently active bidirectional
@@ -684,13 +692,43 @@ func (s *Service) ListDevices(acc *Account) ([]DeviceInfo, error) {
 	}
 
 	bindingMap := make(map[uint64]DeviceNodeBinding, len(nodeIDs))
-	removedProductIDs := make(map[string]bool)
+	skipBindNodeIDs := make(map[uint64]bool)
 
 	if len(nodeIDs) > 0 {
+		candidateProdIDs := make([]string, 0, len(nodeIDs))
+		for _, nid := range nodeIDs {
+			candidateProdIDs = append(candidateProdIDs, fmt.Sprintf("dev_%d_%d", acc.ID, nid))
+		}
+
+		// A03: Pre-check removed tombstones so nodes deleted before first listing are never rebound.
+		var removedProds []ProductDevice
+		if err := s.db.Where("id IN ? AND removed_at IS NOT NULL", candidateProdIDs).
+			Find(&removedProds).Error; err != nil {
+			for _, nid := range nodeIDs {
+				skipBindNodeIDs[nid] = true
+			}
+		} else {
+			removedSet := make(map[string]bool, len(removedProds))
+			for _, p := range removedProds {
+				removedSet[p.ID] = true
+			}
+
+			for _, nid := range nodeIDs {
+				if removedSet[fmt.Sprintf("dev_%d_%d", acc.ID, nid)] {
+					skipBindNodeIDs[nid] = true
+				}
+			}
+		}
+
 		var bindings []DeviceNodeBinding
 		if err := s.db.Where("node_id IN ? AND revoked_at IS NULL", nodeIDs).
 			Order("generation DESC, id DESC").
-			Find(&bindings).Error; err == nil {
+			Find(&bindings).Error; err != nil {
+			// A05: On query error, do not return unverified bindings or fall back to creating rows.
+			for _, nid := range nodeIDs {
+				skipBindNodeIDs[nid] = true
+			}
+		} else {
 			deviceIDs := make([]string, 0, len(bindings))
 			for _, b := range bindings {
 				if _, exists := bindingMap[b.NodeID]; !exists {
@@ -701,19 +739,24 @@ func (s *Service) ListDevices(acc *Account) ([]DeviceInfo, error) {
 
 			if len(deviceIDs) > 0 {
 				var prods []ProductDevice
-				if err := s.db.Where("id IN ?", deviceIDs).Find(&prods).Error; err == nil {
+				if err := s.db.Where("id IN ?", deviceIDs).Find(&prods).Error; err != nil {
+					clear(bindingMap)
+					for _, nid := range nodeIDs {
+						skipBindNodeIDs[nid] = true
+					}
+				} else {
 					validProd := make(map[string]bool, len(prods))
 					for _, p := range prods {
 						if p.AccountID == acc.ID && p.RemovedAt == nil {
 							validProd[p.ID] = true
-						} else if p.RemovedAt != nil {
-							removedProductIDs[p.ID] = true
 						}
 					}
 
 					for nid, b := range bindingMap {
 						if !validProd[b.DeviceID] {
+							// A05: Conflict, removed, or missing product row — never fall back to ensureProductBinding.
 							delete(bindingMap, nid)
+							skipBindNodeIDs[nid] = true
 						}
 					}
 				}
@@ -729,8 +772,7 @@ func (s *Service) ListDevices(acc *Account) ([]DeviceInfo, error) {
 			if b, ok := bindingMap[nid]; ok {
 				info.DeviceID = b.DeviceID
 				info.BindingGeneration = b.Generation
-			} else if !removedProductIDs[fmt.Sprintf("dev_%d_%d", acc.ID, nid)] {
-				// Only bind nodes that do not already have a removed ProductDevice record.
+			} else if !skipBindNodeIDs[nid] {
 				if binding, err := s.ensureProductBinding(acc, n, info.PartnerID); err == nil && binding != nil {
 					info.DeviceID = binding.DeviceID
 					info.BindingGeneration = binding.Generation
@@ -765,6 +807,20 @@ func (s *Service) ensureProductBinding(
 			Order("generation DESC, id DESC").
 			First(&existing).Error
 		if qErr == nil {
+			// A05: Verify the existing binding's ProductDevice still belongs to acc and is not removed.
+			var existingProd ProductDevice
+			if pErr := tx.First(&existingProd, "id = ?", existing.DeviceID).Error; pErr != nil {
+				if errors.Is(pErr, gorm.ErrRecordNotFound) {
+					return errBindingUnavailable
+				}
+
+				return pErr
+			}
+
+			if existingProd.AccountID != acc.ID || existingProd.RemovedAt != nil {
+				return errBindingUnavailable
+			}
+
 			result = &existing
 
 			return nil
@@ -854,6 +910,14 @@ func (s *Service) RenameDevice(acc *Account, nodeID uint64, newName string) (*De
 func (s *Service) DeleteDevice(acc *Account, nodeID uint64) error {
 	node, err := s.resolveOwnedNode(acc, nodeID, "")
 	if err != nil {
+		// A04: Even if the node is already gone on retry, ensure any previously
+		// persisted revocations are synced into the in-memory grant cache and policy.
+		if apiErrVal, ok := errors.AsType[*APIError](err); ok && apiErrVal.Code == "NODE_NOT_FOUND" {
+			if syncErr := s.reloadActiveGrants(); syncErr == nil {
+				s.backend.RefreshAssistPolicy()
+			}
+		}
+
 		return err
 	}
 
@@ -871,16 +935,58 @@ func (s *Service) DeleteDevice(acc *Account, nodeID uint64) error {
 			return fmt.Errorf("deleting device assist record: %w", err)
 		}
 
+		// Locate product device rows via active bindings first (A03).
+		var activeBindings []DeviceNodeBinding
+		if err := tx.Where("node_id = ? AND revoked_at IS NULL", nodeID).
+			Find(&activeBindings).Error; err != nil {
+			return fmt.Errorf("loading active bindings for delete: %w", err)
+		}
+
+		prodIDs := make([]string, 0, len(activeBindings)+1)
+		for _, b := range activeBindings {
+			prodIDs = append(prodIDs, b.DeviceID)
+		}
+
 		if err := tx.Model(&DeviceNodeBinding{}).
 			Where("node_id = ? AND revoked_at IS NULL", nodeID).
 			Update("revoked_at", now).Error; err != nil {
 			return fmt.Errorf("revoking device node binding: %w", err)
 		}
 
-		if err := tx.Model(&ProductDevice{}).
-			Where("id = ? AND removed_at IS NULL", fmt.Sprintf("dev_%d_%d", acc.ID, nodeID)).
-			Update("removed_at", now).Error; err != nil {
-			return fmt.Errorf("marking product device removed: %w", err)
+		if len(prodIDs) > 0 {
+			if err := tx.Model(&ProductDevice{}).
+				Where("id IN ? AND account_id = ? AND removed_at IS NULL", prodIDs, acc.ID).
+				Update("removed_at", now).Error; err != nil {
+				return fmt.Errorf("marking bound product device removed: %w", err)
+			}
+		}
+
+		// A03: Always persist a removed tombstone for unbound nodes so subsequent
+		// ListDevices calls cannot create a brand-new Gen-1 binding while delete is retrying.
+		fallbackID := fmt.Sprintf("dev_%d_%d", acc.ID, nodeID)
+
+		var prod ProductDevice
+		pErr := tx.First(&prod, "id = ?", fallbackID).Error
+		if errors.Is(pErr, gorm.ErrRecordNotFound) {
+			prod = ProductDevice{
+				ID:          fallbackID,
+				AccountID:   acc.ID,
+				DisplayName: strings.TrimSpace(node.Hostname()),
+				RemovedAt:   &now,
+				CreatedAt:   now,
+				UpdatedAt:   now,
+			}
+			if err := tx.Create(&prod).Error; err != nil {
+				return fmt.Errorf("creating removed tombstone: %w", err)
+			}
+		} else if pErr != nil {
+			return fmt.Errorf("checking product device tombstone: %w", pErr)
+		} else if prod.AccountID == acc.ID && prod.RemovedAt == nil {
+			if err := tx.Model(&ProductDevice{}).
+				Where("id = ?", fallbackID).
+				Update("removed_at", now).Error; err != nil {
+				return fmt.Errorf("marking product device removed: %w", err)
+			}
 		}
 
 		return nil
@@ -889,17 +995,16 @@ func (s *Service) DeleteDevice(acc *Account, nodeID uint64) error {
 		return err
 	}
 
-	// G01: Always sync grant cache and network policy even if backend deletion fails
-	// or a retry sees 0 rows updated in the DB.
-	syncErr := s.reloadActiveGrants()
+	// A04: Reload active grants BEFORE refreshing policy or deleting the backend node.
+	// Never publish a stale grant snapshot or delete the node before cache reload succeeds.
+	if err := s.reloadActiveGrants(); err != nil {
+		return fmt.Errorf("reloading active grants after delete: %w", err)
+	}
+
 	s.backend.RefreshAssistPolicy()
 
 	if err := s.backend.DeleteNode(node); err != nil {
 		return fmt.Errorf("deleting device: %w", err)
-	}
-
-	if syncErr != nil {
-		return fmt.Errorf("reloading active grants after delete: %w", syncErr)
 	}
 
 	return nil

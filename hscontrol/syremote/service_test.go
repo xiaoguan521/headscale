@@ -295,6 +295,7 @@ func TestService_MultiUserAndRemoteAssistFlow(t *testing.T) {
 
 	// Advance clock past 2-minute lockout; valid code succeeds!
 	now = now.Add(3 * time.Minute)
+	refreshBeforeConnect := backend.refreshCount
 	connResp, err := svc.ConnectAssist(aliceAcc, AssistConnectRequest{
 		HelperNodeID: uint64(aliceNode.ID),
 		PartnerID:    bobAssist.PartnerID[:3] + " " + bobAssist.PartnerID[3:6] + " " + bobAssist.PartnerID[6:],
@@ -304,7 +305,7 @@ func TestService_MultiUserAndRemoteAssistFlow(t *testing.T) {
 	require.Equal(t, uint64(bobNode.ID), connResp.Target.NodeID)
 	require.Equal(t, "bob-pc.tailnet.example.com", connResp.Target.DNSName)
 	require.Equal(t, [][2]types.NodeID{{aliceNode.ID, bobNode.ID}}, svc.ActiveGrantPairs())
-	require.Equal(t, 1, backend.refreshCount)
+	require.Equal(t, refreshBeforeConnect+1, backend.refreshCount)
 
 	// Bob disabling assist immediately revokes active incoming grants!
 	disabled := false
@@ -314,7 +315,7 @@ func TestService_MultiUserAndRemoteAssistFlow(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Empty(t, svc.ActiveGrantPairs())
-	require.Equal(t, 2, backend.refreshCount)
+	require.Equal(t, refreshBeforeConnect+2, backend.refreshCount)
 
 	// Re-enable, set custom password, connect, then verify TTL expiry sweep.
 	custom := "MyPass99"
@@ -568,4 +569,141 @@ func TestService_UpdateAssistConfigDisableRetriesPolicySync(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Empty(t, svc.ActiveGrantPairs(), "retry disable must sync grant cache even if already disabled")
+}
+
+func TestService_A03_DeleteUnboundNodeFailureNeverRebinds(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 4, 15, 10, 0, 0, 0, time.UTC)
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+
+	base := newFakeBackend()
+	backend := &failOnceDeleteBackend{fakeBackend: base, failDeleteOnce: true}
+
+	svc, err := NewService(db, backend, Options{
+		Secret:         []byte("test-secret-key-32-bytes-long-ok"),
+		AssistGrantTTL: 2 * time.Hour,
+		Now:            func() time.Time { return now },
+	})
+	require.NoError(t, err)
+
+	bobResp, err := svc.Register(RegisterRequest{Username: "bob", Password: "password123"})
+	require.NoError(t, err)
+	bobAcc, err := svc.AuthenticateToken(bobResp.Token)
+	require.NoError(t, err)
+
+	bobNode := base.addNode(bobAcc.HeadscaleUserID, "bob-unbound", "100.64.0.2")
+
+	// Intentionally skip ListDevices before DeleteDevice (node has no ProductDevice row yet).
+	err = svc.DeleteDevice(bobAcc, uint64(bobNode.ID))
+	require.Error(t, err)
+
+	// Reading ListDevices after failed delete MUST NOT create a new Gen-1 binding.
+	devs, err := svc.ListDevices(bobAcc)
+	require.NoError(t, err)
+	require.Len(t, devs, 1)
+	require.Empty(t, devs[0].DeviceID, "unbound node failed during delete must not be rebound")
+	require.Equal(t, uint64(0), devs[0].BindingGeneration)
+}
+
+func TestService_A04_ReloadFailureOnDeleteCanRecoverByRetry(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 4, 15, 10, 0, 0, 0, time.UTC)
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+
+	backend := newFakeBackend()
+	svc, err := NewService(db, backend, Options{
+		Secret:         []byte("test-secret-key-32-bytes-long-ok"),
+		AssistGrantTTL: 2 * time.Hour,
+		Now:            func() time.Time { return now },
+	})
+	require.NoError(t, err)
+
+	aliceResp, err := svc.Register(RegisterRequest{Username: "alice", Password: "password123"})
+	require.NoError(t, err)
+	bobResp, err := svc.Register(RegisterRequest{Username: "bob", Password: "password123"})
+	require.NoError(t, err)
+
+	aliceAcc, err := svc.AuthenticateToken(aliceResp.Token)
+	require.NoError(t, err)
+	bobAcc, err := svc.AuthenticateToken(bobResp.Token)
+	require.NoError(t, err)
+
+	aliceNode := backend.addNode(aliceAcc.HeadscaleUserID, "alice-laptop", "100.64.0.1")
+	bobNode := backend.addNode(bobAcc.HeadscaleUserID, "bob-desktop", "100.64.0.2")
+
+	on := true
+	bobAssist, err := svc.UpdateAssistConfig(bobAcc, AssistConfigRequest{
+		NodeID:        uint64(bobNode.ID),
+		AssistEnabled: &on,
+	})
+	require.NoError(t, err)
+
+	_, err = svc.ConnectAssist(aliceAcc, AssistConnectRequest{
+		HelperNodeID: uint64(aliceNode.ID),
+		PartnerID:    bobAssist.PartnerID,
+		Code:         bobAssist.Code,
+	})
+	require.NoError(t, err)
+	require.Len(t, svc.ActiveGrantPairs(), 1)
+
+	// Inject a single query error on syremote_assist_grants right when reloadActiveGrants runs.
+	failOnce := true
+	errSimulatedGrantReload := errors.New("simulated grant reload failure")
+	err = db.Callback().Query().Before("gorm:query").Register("test:fail_grant_reload_once", func(tx *gorm.DB) {
+		if failOnce && tx.Statement.Table == "syremote_assist_grants" {
+			failOnce = false
+			_ = tx.AddError(errSimulatedGrantReload)
+		}
+	})
+	require.NoError(t, err)
+
+	err = svc.DeleteDevice(bobAcc, uint64(bobNode.ID))
+	require.Error(t, err)
+
+	// Retry DeleteDevice must succeed and clear stale ActiveGrantPairs.
+	err = svc.DeleteDevice(bobAcc, uint64(bobNode.ID))
+	require.NoError(t, err)
+	require.Empty(t, svc.ActiveGrantPairs(), "retry delete must clear stale ActiveGrantPairs")
+}
+
+func TestService_A05_OwnershipConflictNeverReturnsBinding(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 4, 15, 10, 0, 0, 0, time.UTC)
+	svc, backend := openTestService(t, false, &now)
+
+	aliceResp, err := svc.Register(RegisterRequest{Username: "alice", Password: "password123"})
+	require.NoError(t, err)
+	bobResp, err := svc.Register(RegisterRequest{Username: "bob", Password: "password123"})
+	require.NoError(t, err)
+
+	aliceAcc, err := svc.AuthenticateToken(aliceResp.Token)
+	require.NoError(t, err)
+	bobAcc, err := svc.AuthenticateToken(bobResp.Token)
+	require.NoError(t, err)
+
+	bobNode := backend.addNode(bobAcc.HeadscaleUserID, "bob-desktop", "100.64.0.2")
+
+	// Create legitimate Gen-1 binding for bob.
+	devsBefore, err := svc.ListDevices(bobAcc)
+	require.NoError(t, err)
+	require.Len(t, devsBefore, 1)
+	require.NotEmpty(t, devsBefore[0].DeviceID)
+
+	// Corrupt ownership: reassign the ProductDevice row to Alice while Headscale node stays Bob's.
+	require.NoError(t, svc.db.Model(&ProductDevice{}).
+		Where("id = ?", devsBefore[0].DeviceID).
+		Update("account_id", aliceAcc.ID).Error)
+
+	// Bob listing devices must NOT receive Alice's conflicting ProductDevice binding.
+	devsAfter, err := svc.ListDevices(bobAcc)
+	require.NoError(t, err)
+	require.Len(t, devsAfter, 1)
+	require.Empty(t, devsAfter[0].DeviceID, "conflicting ownership must not return binding")
+	require.Equal(t, uint64(0), devsAfter[0].BindingGeneration)
+	require.Equal(t, uint64(bobNode.ID), devsAfter[0].ID)
 }
