@@ -98,7 +98,8 @@ func (c *tokenCodec) verify(token string, now time.Time) (tokenClaims, error) {
 	}
 
 	var claims tokenClaims
-	if err := json.Unmarshal(raw, &claims); err != nil {
+	err = json.Unmarshal(raw, &claims)
+	if err != nil {
 		return tokenClaims{}, errInvalidToken
 	}
 
@@ -128,7 +129,8 @@ func (c *tokenCodec) encryptCode(plain string) (string, error) {
 	}
 
 	nonce := make([]byte, gcm.NonceSize())
-	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+	_, err = io.ReadFull(rand.Reader, nonce)
+	if err != nil {
 		return "", err
 	}
 
@@ -195,7 +197,9 @@ func randomDigits(n int, nonZeroFirst bool) (string, error) {
 				return "", err
 			}
 
-			sb.WriteByte(byte('1' + v.Int64()))
+			// v is bounded by rand.Int(..., 9) -> [0, 8].
+			//nolint:gosec
+			sb.WriteByte('1' + byte(v.Int64()))
 
 			continue
 		}
@@ -205,7 +209,9 @@ func randomDigits(n int, nonZeroFirst bool) (string, error) {
 			return "", err
 		}
 
-		sb.WriteByte(byte('0' + v.Int64()))
+		// v is bounded by rand.Int(..., 10) -> [0, 9].
+		//nolint:gosec
+		sb.WriteByte('0' + byte(v.Int64()))
 	}
 
 	return sb.String(), nil
@@ -267,6 +273,7 @@ func (l *ipRateLimiter) allow(key string, now time.Time) bool {
 	cutoff := now.Add(-l.window)
 	prev := l.entries[key]
 	kept := prev[:0]
+
 	for _, ts := range prev {
 		if ts.After(cutoff) {
 			kept = append(kept, ts)

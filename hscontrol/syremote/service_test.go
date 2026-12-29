@@ -350,6 +350,7 @@ func TestHTTPHandler_EndToEnd(t *testing.T) {
 	defer ts.Close()
 
 	// Bind existing user with admin token.
+	//nolint:gosec
 	bindBody, _ := json.Marshal(BindAccountRequest{
 		Username:          "xiaochen",
 		Password:          "secret123",
@@ -357,7 +358,7 @@ func TestHTTPHandler_EndToEnd(t *testing.T) {
 		Plan:              "pro",
 		IsAdmin:           true,
 	})
-	req, err := http.NewRequest(http.MethodPost, ts.URL+"/admin/bind-account", bytes.NewReader(bindBody))
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/admin/bind-account", bytes.NewReader(bindBody))
 	require.NoError(t, err)
 	req.Header.Set("X-SyRemote-Admin-Token", "test-admin-token")
 	resp, err := http.DefaultClient.Do(req)
@@ -366,18 +367,24 @@ func TestHTTPHandler_EndToEnd(t *testing.T) {
 	_ = resp.Body.Close()
 
 	// Login and fetch devices.
+	//nolint:gosec
 	loginBody, _ := json.Marshal(LoginRequest{Username: "xiaochen", Password: "secret123"})
-	resp, err = http.Post(ts.URL+"/auth/login", "application/json", bytes.NewReader(loginBody))
+	loginReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/auth/login", bytes.NewReader(loginBody))
+	require.NoError(t, err)
+	loginReq.Header.Set("Content-Type", "application/json")
+	resp, err = http.DefaultClient.Do(loginReq)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	var authResp AuthResponse
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&authResp))
 	_ = resp.Body.Close()
+
 	require.Equal(t, "pro", authResp.Account.Plan)
 	require.Equal(t, 1, authResp.Account.DevicesCount)
 
 	// Enroll endpoint mints one-time auth key.
-	enrollReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/devices/enroll", nil)
+	enrollReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/devices/enroll", nil)
+	require.NoError(t, err)
 	enrollReq.Header.Set("Authorization", "Bearer "+authResp.Token)
 	resp, err = http.DefaultClient.Do(enrollReq)
 	require.NoError(t, err)
@@ -385,5 +392,6 @@ func TestHTTPHandler_EndToEnd(t *testing.T) {
 	var enrollResp EnrollResponse
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&enrollResp))
 	_ = resp.Body.Close()
+
 	require.Equal(t, "hskey-auth-test-onetime-key", enrollResp.AuthKey)
 }

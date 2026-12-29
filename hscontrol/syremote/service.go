@@ -83,18 +83,26 @@ type Service struct {
 	activeIDs    map[uint64]time.Time
 }
 
+var (
+	errDatabaseNil        = errors.New("syremote: database is nil")
+	errBackendNil         = errors.New("syremote: backend is nil")
+	errTokenSecretEmpty   = errors.New("syremote: token secret is empty")
+	errBindingUnavailable = errors.New("syremote: node is not eligible for product binding")
+	errPartnerIDExhausted = errors.New("exhausted partner ID allocation attempts")
+)
+
 // NewService constructs and migrates a SyRemote [Service].
 func NewService(db *gorm.DB, backend Backend, opts Options) (*Service, error) {
 	if db == nil {
-		return nil, errors.New("syremote: database is nil")
+		return nil, errDatabaseNil
 	}
 
 	if backend == nil {
-		return nil, errors.New("syremote: backend is nil")
+		return nil, errBackendNil
 	}
 
 	if len(opts.Secret) == 0 {
-		return nil, errors.New("syremote: token secret is empty")
+		return nil, errTokenSecretEmpty
 	}
 
 	if opts.AssistGrantTTL <= 0 {
@@ -166,11 +174,13 @@ func (s *Service) SweepExpiredGrants() int {
 
 	s.grantsMu.RLock()
 	expiredCount := 0
+
 	for _, exp := range s.activeIDs {
 		if !exp.After(now) {
 			expiredCount++
 		}
 	}
+
 	s.grantsMu.RUnlock()
 
 	if expiredCount == 0 {
@@ -188,6 +198,7 @@ func (s *Service) reloadActiveGrants() error {
 	now := s.now()
 
 	var rows []AssistGrant
+
 	err := s.db.Where("revoked_at IS NULL AND expires_at > ?", now).Find(&rows).Error
 	if err != nil {
 		return fmt.Errorf("loading active assist grants: %w", err)
@@ -195,6 +206,7 @@ func (s *Service) reloadActiveGrants() error {
 
 	pairs := make([][2]types.NodeID, 0, len(rows))
 	ids := make(map[uint64]time.Time, len(rows))
+
 	for _, r := range rows {
 		pairs = append(pairs, [2]types.NodeID{
 			types.NodeID(r.HelperNodeID),
@@ -257,7 +269,7 @@ type BindAccountRequest struct {
 }
 
 type CreateInviteCodeRequest struct {
-	MaxUses int `json:"maxUses"`
+	MaxUses  int `json:"maxUses"`
 	TTLHours int `json:"ttlHours"`
 }
 
@@ -283,16 +295,16 @@ type DeviceInfo struct {
 }
 
 type AssistGrantInfo struct {
-	ID              uint64    `json:"id"`
-	Direction       string    `json:"direction"` // "incoming" or "outgoing"
-	HelperNodeID    uint64    `json:"helperNodeId"`
-	TargetNodeID    uint64    `json:"targetNodeId"`
-	PeerName        string    `json:"peerName"`
-	PeerUsername    string    `json:"peerUsername"`
-	PeerPartnerID   string    `json:"peerPartnerId,omitempty"`
-	PeerDNSName     string    `json:"peerDnsName,omitempty"`
-	ExpiresAt       time.Time `json:"expiresAt"`
-	CreatedAt       time.Time `json:"createdAt"`
+	ID            uint64    `json:"id"`
+	Direction     string    `json:"direction"` // "incoming" or "outgoing"
+	HelperNodeID  uint64    `json:"helperNodeId"`
+	TargetNodeID  uint64    `json:"targetNodeId"`
+	PeerName      string    `json:"peerName"`
+	PeerUsername  string    `json:"peerUsername"`
+	PeerPartnerID string    `json:"peerPartnerId,omitempty"`
+	PeerDNSName   string    `json:"peerDnsName,omitempty"`
+	ExpiresAt     time.Time `json:"expiresAt"`
+	CreatedAt     time.Time `json:"createdAt"`
 }
 
 type AssistSelfResponse struct {
@@ -396,6 +408,7 @@ func (s *Service) Register(req RegisterRequest) (*AuthResponse, error) {
 
 	// Validate invite code if required (or if provided).
 	inviteCode := strings.ToUpper(strings.TrimSpace(req.InviteCode))
+
 	var inviteRow *InviteCode
 	if s.opts.RequireInviteCode || inviteCode != "" {
 		if inviteCode == "" {
@@ -567,6 +580,7 @@ func (s *Service) CreateInviteCode(createdBy string, req CreateInviteCodeRequest
 	}
 
 	var exp *time.Time
+
 	if req.TTLHours > 0 {
 		t := s.now().Add(time.Duration(req.TTLHours) * time.Hour)
 		exp = &t
@@ -646,6 +660,7 @@ func (s *Service) EnrollDevice(acc *Account) (*EnrollResponse, error) {
 func (s *Service) ListDevices(acc *Account) ([]DeviceInfo, error) {
 	nodes := s.backend.ListNodesByUser(types.UserID(acc.HeadscaleUserID))
 	nodeIDs := make([]uint64, 0, nodes.Len())
+
 	for _, n := range nodes.All() {
 		nodeIDs = append(nodeIDs, uint64(n.ID()))
 	}
@@ -684,10 +699,11 @@ func (s *Service) ensureProductBinding(
 	partnerID string,
 ) (*DeviceNodeBinding, error) {
 	if acc == nil || !node.Valid() || node.IsTagged() {
-		return nil, nil
+		return nil, errBindingUnavailable
 	}
 
 	nodeID := uint64(node.ID())
+
 	var result *DeviceNodeBinding
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		var existing DeviceNodeBinding
@@ -696,6 +712,7 @@ func (s *Service) ensureProductBinding(
 			First(&existing).Error
 		if qErr == nil {
 			result = &existing
+
 			return nil
 		}
 		if !errors.Is(qErr, gorm.ErrRecordNotFound) {
@@ -732,6 +749,7 @@ func (s *Service) ensureProductBinding(
 		}
 
 		result = &binding
+
 		return nil
 	})
 	if err != nil {
@@ -1094,7 +1112,9 @@ func (s *Service) RevokeAssistGrant(acc *Account, grantID uint64) error {
 		if err := s.reloadActiveGrants(); err != nil {
 			return err
 		}
+
 		s.backend.RefreshAssistPolicy()
+
 		return nil
 	}
 
@@ -1245,7 +1265,7 @@ func (s *Service) allocateUniquePartnerID() (string, error) {
 		}
 	}
 
-	return "", errors.New("exhausted partner ID allocation attempts")
+	return "", errPartnerIDExhausted
 }
 
 func (s *Service) listGrantsForAccountNode(acc *Account, filterNodeID uint64) ([]AssistGrantInfo, error) {

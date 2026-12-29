@@ -16,7 +16,9 @@ import (
 func TestAssistPolicyOverlay_IsolatesAndBridgesSinglePair(t *testing.T) {
 	t.Parallel()
 
+	//nolint:modernize
 	alice := types.User{Model: gorm.Model{ID: 1}, Name: "alice"}
+	//nolint:modernize
 	bob := types.User{Model: gorm.Model{ID: 2}, Name: "bob"}
 
 	mkNode := func(id types.NodeID, user types.User, ipv4 string) *types.Node {
@@ -58,6 +60,7 @@ func TestAssistPolicyOverlay_IsolatesAndBridgesSinglePair(t *testing.T) {
 		mu     sync.RWMutex
 		grants [][2]types.NodeID
 	)
+
 	overlay.SetProvider(func() [][2]types.NodeID {
 		mu.RLock()
 		defer mu.RUnlock()
@@ -114,12 +117,14 @@ func TestAssistPolicyOverlay_IsolatesAndBridgesSinglePair(t *testing.T) {
 	a1Addr := netip.MustParseAddr("100.64.0.10")
 	b1Addr := netip.MustParseAddr("100.64.0.20")
 	matched := false
+
 	for i := range b1Matchers {
 		if b1Matchers[i].SrcsContainsIPs(a1Addr) && b1Matchers[i].DestsContainsIP(b1Addr) {
 			matched = true
 			break
 		}
 	}
+
 	require.True(t, matched, "target matchers must include helper->target pair")
 
 	// 3. Revoke grant: strict isolation must be restored immediately.
@@ -161,11 +166,13 @@ func hasProtoPortRule(rules []tailcfg.FilterRule, srcIP, dstIP string, proto int
 		if len(r.IPProto) > 0 && !slices.Contains(r.IPProto, proto) {
 			continue
 		}
+
 		for _, dp := range r.DstPorts {
 			if dp.IP == dstIP && port >= dp.Ports.First && port <= dp.Ports.Last {
 				return true
 			}
 		}
 	}
+
 	return false
 }

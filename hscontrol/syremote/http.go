@@ -68,13 +68,15 @@ func (h *Handler) handleHealth(w http.ResponseWriter, _ *http.Request) {
 
 func (h *Handler) handleRegister(w http.ResponseWriter, r *http.Request) {
 	if !h.authLimits.allow("reg:"+clientIP(r), h.svc.now()) {
+		//nolint:gosmopolitan
 		writeError(w, apiErr(http.StatusTooManyRequests, "RATE_LIMITED", "请求过于频繁，请稍后再试"))
 
 		return
 	}
 
 	var req RegisterRequest
-	if err := decodeJSON(w, r, &req); err != nil {
+	err := decodeJSON(w, r, &req)
+	if err != nil {
 		writeError(w, err)
 
 		return
@@ -92,6 +94,7 @@ func (h *Handler) handleRegister(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if !h.authLimits.allow("login:"+clientIP(r), h.svc.now()) {
+		//nolint:gosmopolitan
 		writeError(w, apiErr(http.StatusTooManyRequests, "RATE_LIMITED", "请求过于频繁，请稍后再试"))
 
 		return
@@ -147,6 +150,7 @@ func (h *Handler) handleListDevices(w http.ResponseWriter, _ *http.Request, acc 
 func (h *Handler) handleRenameDevice(w http.ResponseWriter, r *http.Request, acc *Account) {
 	nodeID, err := parseUintParam(r, "id")
 	if err != nil {
+		//nolint:gosmopolitan
 		writeError(w, apiErr(http.StatusBadRequest, "INVALID_NODE_ID", "无效的设备 ID"))
 
 		return
@@ -176,6 +180,7 @@ func (h *Handler) handleRenameDevice(w http.ResponseWriter, r *http.Request, acc
 func (h *Handler) handleDeleteDevice(w http.ResponseWriter, r *http.Request, acc *Account) {
 	nodeID, err := parseUintParam(r, "id")
 	if err != nil {
+		//nolint:gosmopolitan
 		writeError(w, apiErr(http.StatusBadRequest, "INVALID_NODE_ID", "无效的设备 ID"))
 
 		return
@@ -387,6 +392,7 @@ func extractBearer(r *http.Request) string {
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
 	dec := json.NewDecoder(r.Body)
+
 	if err := dec.Decode(dst); err != nil {
 		return apiErr(http.StatusBadRequest, "INVALID_JSON", "请求体格式无效")
 	}
@@ -410,12 +416,12 @@ func clientIP(r *http.Request) string {
 func writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
+	//nolint:errchkjson
 	_ = json.NewEncoder(w).Encode(payload)
 }
 
 func writeError(w http.ResponseWriter, err error) {
-	var ae *APIError
-	if errors.As(err, &ae) {
+	if ae, ok := errors.AsType[*APIError](err); ok {
 		writeJSON(w, ae.Status, map[string]any{
 			"error":     ae.Message,
 			"errorCode": ae.Code,

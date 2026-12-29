@@ -126,6 +126,8 @@ var (
 // An invalid cfg is returned as Validate's error before anything is read
 // or written. Cancelling ctx ends a wait for the database lock or for OIDC
 // discovery, and stops startup after the migrations, which run to the end.
+//
+//nolint:gocyclo
 func NewHeadscale(ctx context.Context, cfg *types.Config) (_ *Headscale, err error) {
 	// First: an advisory can explain the error.
 	for _, w := range config.Warnings(cfg) {

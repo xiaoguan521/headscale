@@ -109,6 +109,7 @@ func (o *assistPolicyOverlay) BuildPeerMap(
 
 	peers := o.PolicyManager.BuildPeerMap(nodes)
 	grants := o.activeGrants()
+
 	if len(grants) == 0 {
 		return peers
 	}
@@ -171,6 +172,7 @@ func (o *assistPolicyOverlay) extraFilterRulesForNode(
 	// Direction-aware peers: pair[0] is helper (initiator), pair[1] is target (controlled).
 	helperPeers := make([]types.NodeID, 0)
 	targetPeers := make([]types.NodeID, 0)
+
 	for _, pair := range grants {
 		switch {
 		case pair[1] == selfID && pair[0] != selfID && pair[0] != 0:
@@ -194,9 +196,11 @@ func (o *assistPolicyOverlay) extraFilterRulesForNode(
 			selfIPs = append(selfIPs, ip.String())
 		}
 	}
+
 	if len(selfIPs) == 0 {
 		selfIPs = o.ipsForNode(selfID)
 	}
+
 	if len(selfIPs) == 0 {
 		return nil
 	}
@@ -206,6 +210,7 @@ func (o *assistPolicyOverlay) extraFilterRulesForNode(
 		for _, ip := range ips {
 			out = append(out, tailcfg.NetPortRange{IP: ip, Ports: ports})
 		}
+
 		return out
 	}
 
@@ -216,7 +221,7 @@ func (o *assistPolicyOverlay) extraFilterRulesForNode(
 	tcp443 := tailcfg.PortRange{First: 443, Last: 443}
 	tcp7443 := tailcfg.PortRange{First: 7443, Last: 7443}
 	udpAll := tailcfg.PortRange{First: 1, Last: 65535}
-	tcpProto := []int{6} // IPProto TCP
+	tcpProto := []int{6}  // IPProto TCP
 	udpProto := []int{17} // IPProto UDP
 
 	rules := make([]tailcfg.FilterRule, 0, (len(helperPeers)+len(targetPeers))*3)
@@ -228,7 +233,8 @@ func (o *assistPolicyOverlay) extraFilterRulesForNode(
 			continue
 		}
 
-		rules = append(rules,
+		rules = append(
+			rules,
 			tailcfg.FilterRule{
 				SrcIPs:   slices.Clone(peerIPs),
 				DstPorts: buildDstPorts(selfIPs, tcp443),
@@ -270,7 +276,8 @@ func (o *assistPolicyOverlay) extraFilterRulesForNode(
 		})
 
 		if bidirectional {
-			rules = append(rules,
+			rules = append(
+				rules,
 				tailcfg.FilterRule{
 					SrcIPs:   slices.Clone(selfIPs),
 					DstPorts: buildDstPorts(peerIPs, tcp443),

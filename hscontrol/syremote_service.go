@@ -41,7 +41,9 @@ func (b stateSyRemoteBackend) GetUserByName(name string) (*types.User, error) {
 	return b.h.state.GetUserByName(name)
 }
 
-func (b stateSyRemoteBackend) ListNodesByUser(id types.UserID) views.Slice[types.NodeView] {
+func (b stateSyRemoteBackend) ListNodesByUser(
+	id types.UserID,
+) views.Slice[types.NodeView] {
 	return b.h.state.ListNodesByUser(id)
 }
 
@@ -112,6 +114,7 @@ func (h *Headscale) initSyRemote() error {
 	}
 
 	var secretBytes []byte
+
 	if rawSecret := strings.TrimSpace(string(cfg.JWTSecret)); rawSecret != "" {
 		resolved, err := types.ResolveSecret("syremote.jwt_secret", rawSecret)
 		if err != nil {
@@ -132,6 +135,7 @@ func (h *Headscale) initSyRemote() error {
 	}
 
 	var adminToken string
+
 	if rawAdmin := strings.TrimSpace(string(cfg.AdminToken)); rawAdmin != "" {
 		resolved, err := types.ResolveSecret("syremote.admin_token", rawAdmin)
 		if err != nil {
@@ -175,12 +179,9 @@ func (h *Headscale) startSyRemote(ctx context.Context) func() {
 	}
 
 	sweepCtx, cancel := context.WithCancel(ctx)
+
 	var wg sync.WaitGroup
-	wg.Add(1)
-
-	go func() {
-		defer wg.Done()
-
+	wg.Go(func() {
 		ticker := time.NewTicker(syremoteSweepInterval)
 		defer ticker.Stop()
 
@@ -196,7 +197,7 @@ func (h *Headscale) startSyRemote(ctx context.Context) func() {
 				}
 			}
 		}
-	}()
+	})
 
 	return func() {
 		cancel()
