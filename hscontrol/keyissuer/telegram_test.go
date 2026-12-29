@@ -379,3 +379,101 @@ func TestParseInviteArgs(t *testing.T) {
 	_, _, ok = parseInviteArgs("/invite 1 2 3")
 	require.False(t, ok)
 }
+
+//nolint:gosmopolitan // Tests intentional Chinese Telegram bot replies.
+func TestTelegramResetPasswordCommand(t *testing.T) {
+	t.Parallel()
+
+	var (
+		mu   sync.Mutex
+		sent []tgSendMessageReq
+	)
+
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req tgSendMessageReq
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+
+		mu.Lock()
+		sent = append(sent, req)
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(tgAPIResp{OK: true})
+	}))
+	defer server.Close()
+
+	var calledWith string
+
+	bot := NewTelegramBot(nil, TelegramConfig{
+		APIBaseURL:     server.URL,
+		RelayToken:     rand.Text() + rand.Text(),
+		AllowedUserIDs: []int64{12345},
+		HTTPClient:     server.Client(),
+		ResetPassword: func(_ context.Context, username string) (ResetPasswordResult, error) {
+			calledWith = username
+			if username == "missing" {
+				return ResetPasswordResult{}, ErrAccountNotFound
+			}
+
+			return ResetPasswordResult{
+				Username:          username,
+				TemporaryPassword: "TmpPass2026xy",
+			}, nil
+		},
+	})
+
+	// Unauthorized user must be rejected.
+	bot.handleMessage(t.Context(), &tgMessage{
+		MessageID: 1,
+		From:      &tgUser{ID: 99999, Username: "stranger"},
+		Chat:      tgChat{ID: 99999, Type: "private"},
+		Text:      "/resetpwd alice",
+	})
+	assert.Empty(t, calledWith)
+
+	// Missing username argument shows usage hint.
+	bot.handleMessage(t.Context(), &tgMessage{
+		MessageID: 2,
+		From:      &tgUser{ID: 12345, Username: "owner"},
+		Chat:      tgChat{ID: 12345, Type: "private"},
+		Text:      "/resetpwd",
+	})
+	assert.Empty(t, calledWith)
+
+	// Missing account returns clear message.
+	bot.handleMessage(t.Context(), &tgMessage{
+		MessageID: 3,
+		From:      &tgUser{ID: 12345, Username: "owner"},
+		Chat:      tgChat{ID: 12345, Type: "private"},
+		Text:      "/resetpwd missing",
+	})
+
+	// Valid reset returns temp password and forced-change notice.
+	bot.handleMessage(t.Context(), &tgMessage{
+		MessageID: 4,
+		From:      &tgUser{ID: 12345, Username: "owner"},
+		Chat:      tgChat{ID: 12345, Type: "private"},
+		Text:      "/resetpwd alice",
+	})
+	assert.Equal(t, "alice", calledWith)
+
+	// Help text includes /resetpwd when configured.
+	bot.handleMessage(t.Context(), &tgMessage{
+		MessageID: 5,
+		From:      &tgUser{ID: 12345, Username: "owner"},
+		Chat:      tgChat{ID: 12345, Type: "private"},
+		Text:      "/help",
+	})
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	require.Len(t, sent, 5)
+	require.Contains(t, sent[0].Text, "未授权访问")
+	require.Contains(t, sent[1].Text, "请输入要重置密码的用户名")
+	require.Contains(t, sent[2].Text, "未找到账号：missing")
+	require.Contains(t, sent[3].Text, "用户名：alice")
+	require.Contains(t, sent[3].Text, "临时密码：TmpPass2026xy")
+	require.Contains(t, sent[3].Text, "首次登录后必须重新设置新密码")
+	require.Contains(t, sent[4].Text, "/resetpwd <用户名>")
+}

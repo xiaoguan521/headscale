@@ -25,6 +25,10 @@ var (
 	errTelegramHTTPStatus = errors.New("telegram API returned non-2xx HTTP status")
 	// ErrInviteCodeDisabled is returned when account registration invite codes are unavailable.
 	ErrInviteCodeDisabled = errors.New("syremote invite code issuer is disabled")
+	// ErrResetPasswordDisabled is returned when account password resets are unavailable.
+	ErrResetPasswordDisabled = errors.New("syremote password reset is disabled")
+	// ErrAccountNotFound is returned when the requested account does not exist.
+	ErrAccountNotFound = errors.New("syremote account not found")
 )
 
 // InviteCodeResult describes a newly created SyRemote account registration invite code.
@@ -34,6 +38,12 @@ type InviteCodeResult struct {
 	ExpiresAt *time.Time
 }
 
+// ResetPasswordResult describes a newly reset SyRemote account temporary password.
+type ResetPasswordResult struct {
+	Username          string
+	TemporaryPassword string
+}
+
 // CreateInviteCodeFunc creates a SyRemote account registration invite code.
 type CreateInviteCodeFunc func(
 	ctx context.Context,
@@ -41,6 +51,13 @@ type CreateInviteCodeFunc func(
 	maxUses int,
 	ttlHours int,
 ) (InviteCodeResult, error)
+
+// ResetPasswordFunc resets a SyRemote account password to a temporary password
+// and forces the user to set a new password on next login.
+type ResetPasswordFunc func(
+	ctx context.Context,
+	username string,
+) (ResetPasswordResult, error)
 
 // TelegramConfig configures the built-in Telegram long-polling bot.
 type TelegramConfig struct {
@@ -52,6 +69,7 @@ type TelegramConfig struct {
 	APIBaseURL       string
 	HTTPClient       *http.Client
 	CreateInviteCode CreateInviteCodeFunc
+	ResetPassword    ResetPasswordFunc
 }
 
 // TelegramBot polls the Telegram Bot API and issues one-time keys to allowed users.
@@ -65,6 +83,7 @@ type TelegramBot struct {
 	allowedChats     map[int64]struct{}
 	client           *http.Client
 	createInviteCode CreateInviteCodeFunc
+	resetPassword    ResetPasswordFunc
 }
 
 // NewTelegramBot constructs a TelegramBot with fail-closed user authorization.
@@ -112,6 +131,7 @@ func NewTelegramBot(service *Service, cfg TelegramConfig) *TelegramBot {
 		allowedChats:     chats,
 		client:           &client,
 		createInviteCode: cfg.CreateInviteCode,
+		resetPassword:    cfg.ResetPassword,
 	}
 }
 
@@ -270,6 +290,9 @@ func (b *TelegramBot) handleMessage(ctx context.Context, msg *tgMessage) {
 		if b.createInviteCode != nil {
 			helpText += "/invite [次数] [小时数] — 生成 SyRemote 账号注册邀请码（默认 1 次，0 小时不过期）\n"
 		}
+		if b.resetPassword != nil {
+			helpText += "/resetpwd <用户名> — 重置账号为临时密码（首次登录必须修改）\n"
+		}
 		helpText += "/quota — 查看当前 24 小时剩余签发额度\n" +
 			"/help — 显示此帮助\n\n" +
 			fmt.Sprintf("当前 User ID: %d", userID)
@@ -277,6 +300,9 @@ func (b *TelegramBot) handleMessage(ctx context.Context, msg *tgMessage) {
 
 	case "/invite":
 		b.handleInviteCommand(ctx, msg, requester)
+
+	case "/resetpwd", "/resetpw":
+		b.handleResetPasswordCommand(ctx, msg, arg, requester)
 
 	case "/quota":
 		q := b.service.Quota("telegram", requester)
@@ -563,6 +589,60 @@ func (b *TelegramBot) handleInviteCommand(ctx context.Context, msg *tgMessage, r
 	}
 
 	b.reply(ctx, chatID, msg.MessageID, sb.String())
+}
+
+//nolint:gosmopolitan // Intentional Chinese Telegram bot replies.
+func (b *TelegramBot) handleResetPasswordCommand(
+	ctx context.Context,
+	msg *tgMessage,
+	username string,
+	requester string,
+) {
+	chatID := msg.Chat.ID
+	if b.resetPassword == nil {
+		b.reply(ctx, chatID, msg.MessageID, "当前未启用 SyRemote 密码重置功能。")
+
+		return
+	}
+
+	target := strings.TrimSpace(username)
+	if target == "" {
+		b.reply(ctx, chatID, msg.MessageID, "请输入要重置密码的用户名。\n示例：/resetpwd alice")
+
+		return
+	}
+
+	res, err := b.resetPassword(ctx, target)
+	if err != nil {
+		if errors.Is(err, ErrResetPasswordDisabled) {
+			b.reply(ctx, chatID, msg.MessageID, "当前未启用 SyRemote 账号服务（syremote.enabled），无法重置密码。")
+
+			return
+		}
+
+		if errors.Is(err, ErrAccountNotFound) {
+			b.reply(ctx, chatID, msg.MessageID, fmt.Sprintf("未找到账号：%s", target))
+
+			return
+		}
+
+		log.Warn().
+			Str("component", "key_issuer").
+			Str("channel", "telegram").
+			Str("requester", requester).
+			Str("error", b.sanitizeError(err)).
+			Msg("failed to reset syremote account password")
+		b.reply(ctx, chatID, msg.MessageID, "重置密码失败，请稍后重试或检查 Headscale 日志。")
+
+		return
+	}
+
+	reply := fmt.Sprintf(
+		"已重置账号密码：\n\n用户名：%s\n临时密码：%s\n\n旧的登录状态已失效，对方使用临时密码首次登录后必须重新设置新密码。",
+		res.Username,
+		res.TemporaryPassword,
+	)
+	b.reply(ctx, chatID, msg.MessageID, reply)
 }
 
 func parseInviteArgs(text string) (int, int, bool) {

@@ -202,6 +202,29 @@ func (h *Headscale) initKeyIssuer() error {
 					ExpiresAt: row.ExpiresAt,
 				}, nil
 			},
+			ResetPassword: func(
+				_ context.Context,
+				username string,
+			) (keyissuer.ResetPasswordResult, error) {
+				if h.syremoteSvc == nil {
+					return keyissuer.ResetPasswordResult{}, keyissuer.ErrResetPasswordDisabled
+				}
+
+				res, err := h.syremoteSvc.ResetPassword(username)
+				if err != nil {
+					var apiErr *syremote.APIError
+					if errors.As(err, &apiErr) && apiErr.Code == "ACCOUNT_NOT_FOUND" {
+						return keyissuer.ResetPasswordResult{}, keyissuer.ErrAccountNotFound
+					}
+
+					return keyissuer.ResetPasswordResult{}, err
+				}
+
+				return keyissuer.ResetPasswordResult{
+					Username:          res.Username,
+					TemporaryPassword: res.TemporaryPassword,
+				}, nil
+			},
 		})
 	}
 

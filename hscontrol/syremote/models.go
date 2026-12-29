@@ -9,10 +9,12 @@ type Account struct {
 	DisplayName     string    `gorm:"size:128"                        json:"displayName"`
 	PasswordHash    string    `gorm:"not null"                        json:"-"`
 	HeadscaleUserID uint      `gorm:"uniqueIndex;not null"            json:"headscaleUserId"`
-	Plan            string    `gorm:"size:32;not null;default:'free'" json:"plan"`
-	IsAdmin         bool      `gorm:"not null;default:false"          json:"isAdmin"`
-	CreatedAt       time.Time `json:"createdAt"`
-	UpdatedAt       time.Time `json:"updatedAt"`
+	Plan               string `gorm:"size:32;not null;default:'free'" json:"plan"`
+	IsAdmin            bool   `gorm:"not null;default:false"          json:"isAdmin"`
+	MustChangePassword bool   `gorm:"not null;default:false"          json:"mustChangePassword"`
+	TokenVersion       uint   `gorm:"not null;default:0"              json:"-"`
+	CreatedAt          time.Time `json:"createdAt"`
+	UpdatedAt          time.Time `json:"updatedAt"`
 }
 
 func (Account) TableName() string { return "syremote_accounts" }

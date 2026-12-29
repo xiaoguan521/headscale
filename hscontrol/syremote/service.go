@@ -291,13 +291,14 @@ type HealthResponse struct {
 }
 
 type AccountInfo struct {
-	ID              uint   `json:"id"`
-	Username        string `json:"username"`
-	DisplayName     string `json:"displayName"`
-	HeadscaleUserID uint   `json:"headscaleUserId"`
-	Plan            string `json:"plan"`
-	IsAdmin         bool   `json:"isAdmin"`
-	DevicesCount    int    `json:"devicesCount"`
+	ID                 uint   `json:"id"`
+	Username           string `json:"username"`
+	DisplayName        string `json:"displayName"`
+	HeadscaleUserID    uint   `json:"headscaleUserId"`
+	Plan               string `json:"plan"`
+	IsAdmin            bool   `json:"isAdmin"`
+	MustChangePassword bool   `json:"mustChangePassword"`
+	DevicesCount       int    `json:"devicesCount"`
 }
 
 type AuthResponse struct {
@@ -316,6 +317,22 @@ type RegisterRequest struct {
 type LoginRequest struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
+}
+
+type ChangePasswordRequest struct {
+	CurrentPassword string `json:"currentPassword"`
+	NewPassword     string `json:"newPassword"`
+}
+
+type ResetPasswordRequest struct {
+	Username string `json:"username"`
+}
+
+type ResetPasswordResponse struct {
+	Username           string      `json:"username"`
+	TemporaryPassword  string      `json:"temporaryPassword"`
+	MustChangePassword bool        `json:"mustChangePassword"`
+	Account            AccountInfo `json:"account"`
 }
 
 type BindAccountRequest struct {
@@ -434,6 +451,10 @@ func (s *Service) AuthenticateToken(token string) (*Account, error) {
 		}
 
 		return nil, err
+	}
+
+	if claims.Ver != acc.TokenVersion {
+		return nil, apiErr(http.StatusUnauthorized, "TOKEN_REVOKED", "密码已变更，请使用新密码重新登录")
 	}
 
 	return &acc, nil
@@ -561,6 +582,93 @@ func (s *Service) Login(req LoginRequest) (*AuthResponse, error) {
 	return s.issueAuthResponse(&acc)
 }
 
+// ResetPassword generates a random temporary password for an account, marks it
+// as requiring a password change on next login, and revokes all prior tokens.
+func (s *Service) ResetPassword(username string) (*ResetPasswordResponse, error) {
+	normalized := strings.ToLower(strings.TrimSpace(username))
+	if normalized == "" {
+		return nil, apiErr(http.StatusBadRequest, "INVALID_USERNAME", "请输入用户名")
+	}
+
+	var acc Account
+	if err := s.db.Where("username = ?", normalized).First(&acc).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, apiErr(http.StatusNotFound, "ACCOUNT_NOT_FOUND", "账号不存在")
+		}
+
+		return nil, err
+	}
+
+	tempPass, err := randomTempPassword(12)
+	if err != nil {
+		return nil, err
+	}
+
+	passHash, err := hashSecret(tempPass)
+	if err != nil {
+		return nil, err
+	}
+
+	acc.PasswordHash = passHash
+	acc.MustChangePassword = true
+	acc.TokenVersion++
+
+	if err := s.db.Model(&Account{}).Where("id = ?", acc.ID).Updates(map[string]any{
+		"password_hash":        acc.PasswordHash,
+		"must_change_password": true,
+		"token_version":        acc.TokenVersion,
+	}).Error; err != nil {
+		return nil, err
+	}
+
+	return &ResetPasswordResponse{
+		Username:           acc.Username,
+		TemporaryPassword:  tempPass,
+		MustChangePassword: true,
+		Account:            s.accountInfo(&acc),
+	}, nil
+}
+
+// ChangePassword verifies the current password, updates the password hash,
+// clears the forced password-change flag, revokes older tokens, and returns a
+// fresh session token.
+func (s *Service) ChangePassword(acc *Account, req ChangePasswordRequest) (*AuthResponse, error) {
+	if req.CurrentPassword == "" {
+		return nil, apiErr(http.StatusBadRequest, "INVALID_PASSWORD", "请输入当前密码")
+	}
+
+	if len(req.NewPassword) < 6 || len(req.NewPassword) > 128 {
+		return nil, apiErr(http.StatusBadRequest, "INVALID_PASSWORD", "新密码长度需在 6-128 位之间")
+	}
+
+	if !verifySecret(acc.PasswordHash, req.CurrentPassword) {
+		return nil, apiErr(http.StatusUnauthorized, "INVALID_CREDENTIALS", "当前密码不正确")
+	}
+
+	if req.NewPassword == req.CurrentPassword {
+		return nil, apiErr(http.StatusBadRequest, "SAME_PASSWORD", "新密码不能与当前密码相同")
+	}
+
+	passHash, err := hashSecret(req.NewPassword)
+	if err != nil {
+		return nil, err
+	}
+
+	acc.PasswordHash = passHash
+	acc.MustChangePassword = false
+	acc.TokenVersion++
+
+	if err := s.db.Model(&Account{}).Where("id = ?", acc.ID).Updates(map[string]any{
+		"password_hash":        acc.PasswordHash,
+		"must_change_password": false,
+		"token_version":        acc.TokenVersion,
+	}).Error; err != nil {
+		return nil, err
+	}
+
+	return s.issueAuthResponse(acc)
+}
+
 // BindExistingHeadscaleUser lets an administrator attach a SyRemote login
 // account to an already-existing Headscale User (preserving existing devices).
 func (s *Service) BindExistingHeadscaleUser(req BindAccountRequest) (*AccountInfo, error) {
@@ -675,13 +783,14 @@ func (s *Service) accountInfo(acc *Account) AccountInfo {
 	nodes := s.backend.ListNodesByUser(types.UserID(acc.HeadscaleUserID))
 
 	return AccountInfo{
-		ID:              acc.ID,
-		Username:        acc.Username,
-		DisplayName:     acc.DisplayName,
-		HeadscaleUserID: acc.HeadscaleUserID,
-		Plan:            acc.Plan,
-		IsAdmin:         acc.IsAdmin,
-		DevicesCount:    nodes.Len(),
+		ID:                 acc.ID,
+		Username:           acc.Username,
+		DisplayName:        acc.DisplayName,
+		HeadscaleUserID:    acc.HeadscaleUserID,
+		Plan:               acc.Plan,
+		IsAdmin:            acc.IsAdmin,
+		MustChangePassword: acc.MustChangePassword,
+		DevicesCount:       nodes.Len(),
 	}
 }
 

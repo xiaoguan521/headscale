@@ -1044,3 +1044,84 @@ func TestRevokeAndExpiryAreScopedToTheGrantedPair(t *testing.T) {
 	require.Equal(t, 1, svc.SweepExpiredGrants())
 	require.Empty(t, svc.ActiveGrantPairs())
 }
+
+func TestResetPasswordAndForcedChange(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	svc, _ := openTestService(t, false, &now)
+	handler := NewHandler(svc)
+
+	reg, err := svc.Register(RegisterRequest{
+		Username: "alice",
+		Password: "old-password-123",
+	})
+	require.NoError(t, err)
+	require.False(t, reg.Account.MustChangePassword)
+
+	// Reset password revokes existing token and sets mustChangePassword.
+	resetRes, err := svc.ResetPassword("ALICE")
+	require.NoError(t, err)
+	require.True(t, resetRes.MustChangePassword)
+	require.Equal(t, "alice", resetRes.Username)
+	require.GreaterOrEqual(t, len(resetRes.TemporaryPassword), 10)
+
+	_, err = svc.AuthenticateToken(reg.Token)
+	require.Error(t, err)
+	var apiErr *APIError
+	require.ErrorAs(t, err, &apiErr)
+	require.Equal(t, "TOKEN_REVOKED", apiErr.Code)
+
+	// Login with temporary password succeeds and flags mustChangePassword.
+	tmpLogin, err := svc.Login(LoginRequest{
+		Username: "alice",
+		Password: resetRes.TemporaryPassword,
+	})
+	require.NoError(t, err)
+	require.True(t, tmpLogin.Account.MustChangePassword)
+
+	// Business endpoints must be blocked until password is changed.
+	devReq := httptest.NewRequest(http.MethodGet, "/devices", nil)
+	devReq.Header.Set("Authorization", "Bearer "+tmpLogin.Token)
+	devRec := httptest.NewRecorder()
+	handler.ServeHTTP(devRec, devReq)
+	require.Equal(t, http.StatusForbidden, devRec.Code)
+	require.Contains(t, devRec.Body.String(), "PASSWORD_CHANGE_REQUIRED")
+
+	// /auth/me remains accessible so clients can discover mustChangePassword.
+	meReq := httptest.NewRequest(http.MethodGet, "/auth/me", nil)
+	meReq.Header.Set("Authorization", "Bearer "+tmpLogin.Token)
+	meRec := httptest.NewRecorder()
+	handler.ServeHTTP(meRec, meReq)
+	require.Equal(t, http.StatusOK, meRec.Code)
+	require.Contains(t, meRec.Body.String(), `"mustChangePassword":true`)
+
+	// Changing password clears the flag, rotates token, and restores access.
+	chBody, err := json.Marshal(ChangePasswordRequest{
+		CurrentPassword: resetRes.TemporaryPassword,
+		NewPassword:     "new-strong-password",
+	})
+	require.NoError(t, err)
+	chReq := httptest.NewRequest(http.MethodPost, "/auth/change-password", bytes.NewReader(chBody))
+	chReq.Header.Set("Authorization", "Bearer "+tmpLogin.Token)
+	chReq.Header.Set("Content-Type", "application/json")
+	chRec := httptest.NewRecorder()
+	handler.ServeHTTP(chRec, chReq)
+	require.Equal(t, http.StatusOK, chRec.Code)
+
+	var changed AuthResponse
+	require.NoError(t, json.Unmarshal(chRec.Body.Bytes(), &changed))
+	require.False(t, changed.Account.MustChangePassword)
+	require.NotEmpty(t, changed.Token)
+
+	// Temporary login token is revoked after password change.
+	_, err = svc.AuthenticateToken(tmpLogin.Token)
+	require.Error(t, err)
+
+	// New token can access business endpoints.
+	okReq := httptest.NewRequest(http.MethodGet, "/devices", nil)
+	okReq.Header.Set("Authorization", "Bearer "+changed.Token)
+	okRec := httptest.NewRecorder()
+	handler.ServeHTTP(okRec, okReq)
+	require.Equal(t, http.StatusOK, okRec.Code)
+}

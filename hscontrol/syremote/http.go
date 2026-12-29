@@ -37,7 +37,8 @@ func NewHandler(svc *Service) *Handler {
 	r.Get("/health", h.handleHealth)
 	r.Post("/auth/register", h.handleRegister)
 	r.Post("/auth/login", h.handleLogin)
-	r.Get("/auth/me", h.withAuth(h.handleMe))
+	r.Get("/auth/me", h.withAuthAllowPendingPassword(h.handleMe))
+	r.Post("/auth/change-password", h.withAuthAllowPendingPassword(h.handleChangePassword))
 
 	r.Post("/devices/enroll", h.withAuth(h.handleEnrollDevice))
 	r.Get("/devices", h.withAuth(h.handleListDevices))
@@ -52,6 +53,7 @@ func NewHandler(svc *Service) *Handler {
 
 	r.Post("/admin/invite-codes", h.handleCreateInviteCode)
 	r.Post("/admin/bind-account", h.handleBindAccount)
+	r.Post("/admin/reset-password", h.handleResetPassword)
 
 	h.router = r
 
@@ -124,6 +126,30 @@ func (h *Handler) handleMe(w http.ResponseWriter, _ *http.Request, acc *Account)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"account": h.svc.Me(acc),
 	})
+}
+
+func (h *Handler) handleChangePassword(
+	w http.ResponseWriter,
+	r *http.Request,
+	acc *Account,
+) {
+	var req ChangePasswordRequest
+
+	err := decodeJSON(w, r, &req)
+	if err != nil {
+		writeError(w, err)
+
+		return
+	}
+
+	resp, err := h.svc.ChangePassword(acc, req)
+	if err != nil {
+		writeError(w, err)
+
+		return
+	}
+
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (h *Handler) handleEnrollDevice(
@@ -354,6 +380,33 @@ func (h *Handler) handleCreateInviteCode(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusCreated, row)
 }
 
+func (h *Handler) handleResetPassword(w http.ResponseWriter, r *http.Request) {
+	_, err := h.authorizeAdmin(r)
+	if err != nil {
+		writeError(w, err)
+
+		return
+	}
+
+	var req ResetPasswordRequest
+
+	err = decodeJSON(w, r, &req)
+	if err != nil {
+		writeError(w, err)
+
+		return
+	}
+
+	resp, err := h.svc.ResetPassword(req.Username)
+	if err != nil {
+		writeError(w, err)
+
+		return
+	}
+
+	writeJSON(w, http.StatusOK, resp)
+}
+
 func (h *Handler) handleBindAccount(w http.ResponseWriter, r *http.Request) {
 	_, err := h.authorizeAdmin(r)
 	if err != nil {
@@ -386,6 +439,21 @@ func (h *Handler) handleBindAccount(w http.ResponseWriter, r *http.Request) {
 // --- Middleware & Helpers ---
 
 func (h *Handler) withAuth(
+	next func(http.ResponseWriter, *http.Request, *Account),
+) http.HandlerFunc {
+	return h.withAuthAllowPendingPassword(func(w http.ResponseWriter, r *http.Request, acc *Account) {
+		if acc.MustChangePassword {
+			//nolint:gosmopolitan
+			writeError(w, apiErr(http.StatusForbidden, "PASSWORD_CHANGE_REQUIRED", "请先修改临时密码后再继续操作"))
+
+			return
+		}
+
+		next(w, r, acc)
+	})
+}
+
+func (h *Handler) withAuthAllowPendingPassword(
 	next func(http.ResponseWriter, *http.Request, *Account),
 ) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

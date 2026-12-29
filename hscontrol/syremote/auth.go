@@ -35,6 +35,7 @@ type tokenClaims struct {
 	UID uint   `json:"uid"`
 	Usr string `json:"usr"`
 	Adm bool   `json:"adm,omitempty"`
+	Ver uint   `json:"ver,omitempty"`
 	Iat int64  `json:"iat"`
 	Exp int64  `json:"exp"`
 }
@@ -61,6 +62,7 @@ func (c *tokenCodec) issue(acc *Account, now time.Time) (string, time.Time, erro
 		UID: acc.HeadscaleUserID,
 		Usr: acc.Username,
 		Adm: acc.IsAdmin,
+		Ver: acc.TokenVersion,
 		Iat: now.Unix(),
 		Exp: exp.Unix(),
 	}
@@ -252,6 +254,31 @@ func randomInviteCode() (string, error) {
 	}
 
 	return "SYR-" + p1 + "-" + p2, nil
+}
+
+// randomTempPassword generates a readable temporary password without ambiguous characters.
+func randomTempPassword(length int) (string, error) {
+	const alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz"
+
+	if length < 10 {
+		length = 12
+	}
+
+	maxVal := big.NewInt(int64(len(alphabet)))
+
+	var sb strings.Builder
+	sb.Grow(length)
+
+	for range length {
+		v, err := rand.Int(rand.Reader, maxVal)
+		if err != nil {
+			return "", err
+		}
+
+		sb.WriteByte(alphabet[v.Int64()])
+	}
+
+	return sb.String(), nil
 }
 
 // ipRateLimiter enforces a simple sliding-window request cap per key.
