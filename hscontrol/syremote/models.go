@@ -4,15 +4,15 @@ import "time"
 
 // Account maps a SyRemote application login to an isolated Headscale User.
 type Account struct {
-	ID              uint      `gorm:"primaryKey"                      json:"id"`
-	Username        string    `gorm:"uniqueIndex;size:64;not null"    json:"username"`
-	DisplayName     string    `gorm:"size:128"                        json:"displayName"`
-	PasswordHash    string    `gorm:"not null"                        json:"-"`
-	HeadscaleUserID uint      `gorm:"uniqueIndex;not null"            json:"headscaleUserId"`
-	Plan               string `gorm:"size:32;not null;default:'free'" json:"plan"`
-	IsAdmin            bool   `gorm:"not null;default:false"          json:"isAdmin"`
-	MustChangePassword bool   `gorm:"not null;default:false"          json:"mustChangePassword"`
-	TokenVersion       uint   `gorm:"not null;default:0"              json:"-"`
+	ID                 uint      `gorm:"primaryKey"                      json:"id"`
+	Username           string    `gorm:"uniqueIndex;size:64;not null"    json:"username"`
+	DisplayName        string    `gorm:"size:128"                        json:"displayName"`
+	PasswordHash       string    `gorm:"not null"                        json:"-"`
+	HeadscaleUserID    uint      `gorm:"uniqueIndex;not null"            json:"headscaleUserId"`
+	Plan               string    `gorm:"size:32;not null;default:'free'" json:"plan"`
+	IsAdmin            bool      `gorm:"not null;default:false"          json:"isAdmin"`
+	MustChangePassword bool      `gorm:"not null;default:false"          json:"mustChangePassword"`
+	TokenVersion       uint      `gorm:"not null;default:0"              json:"-"`
 	CreatedAt          time.Time `json:"createdAt"`
 	UpdatedAt          time.Time `json:"updatedAt"`
 }
@@ -36,7 +36,7 @@ func (InviteCode) TableName() string { return "syremote_invite_codes" }
 // AssistDevice stores a node's stable 9-digit partner ID and verification code
 // settings for cross-user remote assistance.
 type AssistDevice struct {
-	Revision       uint64     `gorm:"not null;default:1" json:"revision"`
+	Revision       uint64     `gorm:"not null;default:1"             json:"revision"`
 	NodeID         uint64     `gorm:"primaryKey;autoIncrement:false" json:"nodeId"`
 	PartnerID      string     `gorm:"uniqueIndex;size:16;not null"   json:"partnerId"`
 	AssistEnabled  bool       `gorm:"not null;default:false"         json:"assistEnabled"`

@@ -269,23 +269,28 @@ func TestTelegramInviteCommand(t *testing.T) {
 		sent []tgSendMessageReq
 	)
 
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req tgSendMessageReq
-		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+	server := httptest.NewTLSServer(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req tgSendMessageReq
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 
-		mu.Lock()
-		sent = append(sent, req)
-		mu.Unlock()
+			mu.Lock()
 
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(tgAPIResp{OK: true})
-	}))
+			sent = append(sent, req)
+			mu.Unlock()
+
+			w.Header().Set("Content-Type", "application/json")
+			assert.NoError(t, json.NewEncoder(w).Encode(tgAPIResp{OK: true}))
+		}),
+	)
 	defer server.Close()
 
 	exp := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
 
-	var gotBy string
-	var gotUses, gotTTL int
+	var (
+		gotBy           string
+		gotUses, gotTTL int
+	)
 
 	bot := NewTelegramBot(nil, TelegramConfig{
 		APIBaseURL:     server.URL,
@@ -389,21 +394,25 @@ func TestTelegramResetPasswordCommand(t *testing.T) {
 		sent []tgSendMessageReq
 	)
 
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req tgSendMessageReq
-		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+	server := httptest.NewTLSServer(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req tgSendMessageReq
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 
-		mu.Lock()
-		sent = append(sent, req)
-		mu.Unlock()
+			mu.Lock()
 
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(tgAPIResp{OK: true})
-	}))
+			sent = append(sent, req)
+			mu.Unlock()
+
+			w.Header().Set("Content-Type", "application/json")
+			assert.NoError(t, json.NewEncoder(w).Encode(tgAPIResp{OK: true}))
+		}),
+	)
 	defer server.Close()
 
 	var calledWith string
 
+	temporary := rand.Text()
 	bot := NewTelegramBot(nil, TelegramConfig{
 		APIBaseURL:     server.URL,
 		RelayToken:     rand.Text() + rand.Text(),
@@ -417,7 +426,7 @@ func TestTelegramResetPasswordCommand(t *testing.T) {
 
 			return ResetPasswordResult{
 				Username:          username,
-				TemporaryPassword: "TmpPass2026xy",
+				TemporaryPassword: temporary,
 			}, nil
 		},
 	})
@@ -473,7 +482,7 @@ func TestTelegramResetPasswordCommand(t *testing.T) {
 	require.Contains(t, sent[1].Text, "请输入要重置密码的用户名")
 	require.Contains(t, sent[2].Text, "未找到账号：missing")
 	require.Contains(t, sent[3].Text, "用户名：alice")
-	require.Contains(t, sent[3].Text, "临时密码：TmpPass2026xy")
+	require.Contains(t, sent[3].Text, "临时密码："+temporary)
 	require.Contains(t, sent[3].Text, "首次登录后必须重新设置新密码")
 	require.Contains(t, sent[4].Text, "/resetpwd <用户名>")
 }

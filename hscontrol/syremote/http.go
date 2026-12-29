@@ -38,7 +38,10 @@ func NewHandler(svc *Service) *Handler {
 	r.Post("/auth/register", h.handleRegister)
 	r.Post("/auth/login", h.handleLogin)
 	r.Get("/auth/me", h.withAuthAllowPendingPassword(h.handleMe))
-	r.Post("/auth/change-password", h.withAuthAllowPendingPassword(h.handleChangePassword))
+	r.Post(
+		"/auth/change-password",
+		h.withAuthAllowPendingPassword(h.handleChangePassword),
+	)
 
 	r.Post("/devices/enroll", h.withAuth(h.handleEnrollDevice))
 	r.Get("/devices", h.withAuth(h.handleListDevices))
@@ -185,20 +188,28 @@ func (h *Handler) handleListDevices(
 		if d.DeviceID == "" {
 			continue
 		}
+
 		d.QuotaSource = "local"
 		if manager := h.svc.opts.RelayQuota; manager != nil {
 			d.QuotaSource = "server"
-			if status, e := manager.StatusContext(r.Context(), d.ID); e == nil {
+
+			status, e := manager.StatusContext(r.Context(), d.ID)
+			if e == nil {
 				d.RelayQuota = &status
 			}
 		}
 	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"devices": devices,
 	})
 }
 
-func (h *Handler) handleRenameDevice(w http.ResponseWriter, r *http.Request, acc *Account) {
+func (h *Handler) handleRenameDevice(
+	w http.ResponseWriter,
+	r *http.Request,
+	acc *Account,
+) {
 	nodeID, err := parseUintParam(r, "id")
 	if err != nil {
 		//nolint:gosmopolitan
@@ -231,7 +242,11 @@ func (h *Handler) handleRenameDevice(w http.ResponseWriter, r *http.Request, acc
 	})
 }
 
-func (h *Handler) handleDeleteDevice(w http.ResponseWriter, r *http.Request, acc *Account) {
+func (h *Handler) handleDeleteDevice(
+	w http.ResponseWriter,
+	r *http.Request,
+	acc *Account,
+) {
 	nodeID, err := parseUintParam(r, "id")
 	if err != nil {
 		//nolint:gosmopolitan
@@ -243,10 +258,13 @@ func (h *Handler) handleDeleteDevice(w http.ResponseWriter, r *http.Request, acc
 	var req struct {
 		Binding DeviceExpectation `json:"binding"`
 	}
-	if err = decodeJSON(w, r, &req); err != nil {
+
+	err = decodeJSON(w, r, &req)
+	if err != nil {
 		writeError(w, err)
 		return
 	}
+
 	err = h.svc.DeleteDevice(acc, nodeID, req.Binding)
 	if err != nil {
 		writeError(w, err)
@@ -271,7 +289,11 @@ func (h *Handler) handleAssistSelf(w http.ResponseWriter, r *http.Request, acc *
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func (h *Handler) handleAssistConfig(w http.ResponseWriter, r *http.Request, acc *Account) {
+func (h *Handler) handleAssistConfig(
+	w http.ResponseWriter,
+	r *http.Request,
+	acc *Account,
+) {
 	var req AssistConfigRequest
 
 	err := decodeJSON(w, r, &req)
@@ -291,7 +313,11 @@ func (h *Handler) handleAssistConfig(w http.ResponseWriter, r *http.Request, acc
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func (h *Handler) handleAssistConnect(w http.ResponseWriter, r *http.Request, acc *Account) {
+func (h *Handler) handleAssistConnect(
+	w http.ResponseWriter,
+	r *http.Request,
+	acc *Account,
+) {
 	if !h.authLimits.allow("assist:"+clientIP(r), h.svc.now()) {
 		//nolint:gosmopolitan
 		writeError(w, apiErr(http.StatusTooManyRequests, "RATE_LIMITED", "请求过于频繁，请稍后再试"))
@@ -318,7 +344,11 @@ func (h *Handler) handleAssistConnect(w http.ResponseWriter, r *http.Request, ac
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func (h *Handler) handleAssistGrants(w http.ResponseWriter, r *http.Request, acc *Account) {
+func (h *Handler) handleAssistGrants(
+	w http.ResponseWriter,
+	r *http.Request,
+	acc *Account,
+) {
 	nodeID, _ := strconv.ParseUint(strings.TrimSpace(r.URL.Query().Get("nodeId")), 10, 64)
 	nodeKey := strings.TrimSpace(r.URL.Query().Get("nodeKey"))
 
@@ -334,7 +364,11 @@ func (h *Handler) handleAssistGrants(w http.ResponseWriter, r *http.Request, acc
 	})
 }
 
-func (h *Handler) handleRevokeGrant(w http.ResponseWriter, r *http.Request, acc *Account) {
+func (h *Handler) handleRevokeGrant(
+	w http.ResponseWriter,
+	r *http.Request,
+	acc *Account,
+) {
 	grantID, err := parseUintParam(r, "id")
 	if err != nil {
 		//nolint:gosmopolitan
@@ -441,16 +475,25 @@ func (h *Handler) handleBindAccount(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) withAuth(
 	next func(http.ResponseWriter, *http.Request, *Account),
 ) http.HandlerFunc {
-	return h.withAuthAllowPendingPassword(func(w http.ResponseWriter, r *http.Request, acc *Account) {
-		if acc.MustChangePassword {
-			//nolint:gosmopolitan
-			writeError(w, apiErr(http.StatusForbidden, "PASSWORD_CHANGE_REQUIRED", "请先修改临时密码后再继续操作"))
+	return h.withAuthAllowPendingPassword(
+		func(w http.ResponseWriter, r *http.Request, acc *Account) {
+			if acc.MustChangePassword {
+				//nolint:gosmopolitan
+				writeError(
+					w,
+					apiErr(
+						http.StatusForbidden,
+						"PASSWORD_CHANGE_REQUIRED",
+						"请先修改临时密码后再继续操作",
+					),
+				)
 
-			return
-		}
+				return
+			}
 
-		next(w, r, acc)
-	})
+			next(w, r, acc)
+		},
+	)
 }
 
 func (h *Handler) withAuthAllowPendingPassword(
@@ -483,13 +526,18 @@ func (h *Handler) authorizeAdmin(r *http.Request) (string, error) {
 	}
 
 	if h.svc.opts.AdminToken != "" &&
-		subtle.ConstantTimeCompare([]byte(adminHeader), []byte(h.svc.opts.AdminToken)) == 1 {
+		subtle.ConstantTimeCompare(
+			[]byte(adminHeader),
+			[]byte(h.svc.opts.AdminToken),
+		) == 1 {
 		return "admin-token", nil
 	}
 
 	// Also allow an authenticated account with IsAdmin == true.
-	if token := extractBearer(r); token != "" {
-		if acc, err := h.svc.AuthenticateToken(token); err == nil && acc.IsAdmin {
+	token := extractBearer(r)
+	if token != "" {
+		acc, err := h.svc.AuthenticateToken(token)
+		if err == nil && acc.IsAdmin {
 			return "user:" + acc.Username, nil
 		}
 	}

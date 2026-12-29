@@ -128,7 +128,10 @@ func (f *fakeBackend) GetNodeByID(id types.NodeID) (types.NodeView, bool) {
 	return n.View(), true
 }
 
-func (f *fakeBackend) RenameNode(id types.NodeID, newName string) (types.NodeView, error) {
+func (f *fakeBackend) RenameNode(
+	id types.NodeID,
+	newName string,
+) (types.NodeView, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -172,7 +175,11 @@ func (f *fakeBackend) RefreshAssistPolicy() {
 func (f *fakeBackend) BaseDomain() string { return "tailnet.example.com" }
 func (f *fakeBackend) ServerURL() string  { return "https://hs.example.com" }
 
-func openTestService(t *testing.T, requireInvite bool, clock *time.Time) (*Service, *fakeBackend) {
+func openTestService(
+	t *testing.T,
+	requireInvite bool,
+	clock *time.Time,
+) (*Service, *fakeBackend) {
 	t.Helper()
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
@@ -204,7 +211,10 @@ func TestService_MultiUserAndRemoteAssistFlow(t *testing.T) {
 	})
 	require.Error(t, err)
 
-	inv, err := svc.CreateInviteCode("admin", CreateInviteCodeRequest{MaxUses: 2, TTLHours: 24})
+	inv, err := svc.CreateInviteCode(
+		"admin",
+		CreateInviteCodeRequest{MaxUses: 2, TTLHours: 24},
+	)
 	require.NoError(t, err)
 
 	aliceAuth, err := svc.Register(RegisterRequest{
@@ -221,7 +231,11 @@ func TestService_MultiUserAndRemoteAssistFlow(t *testing.T) {
 		InviteCode: inv.Code,
 	})
 	require.NoError(t, err)
-	require.NotEqual(t, aliceAuth.Account.HeadscaleUserID, bobAuth.Account.HeadscaleUserID)
+	require.NotEqual(
+		t,
+		aliceAuth.Account.HeadscaleUserID,
+		bobAuth.Account.HeadscaleUserID,
+	)
 
 	// Third use of 2-use invite code must fail.
 	_, err = svc.Register(RegisterRequest{
@@ -303,10 +317,26 @@ func TestService_MultiUserAndRemoteAssistFlow(t *testing.T) {
 		Code:         bobAssist.Code,
 	})
 	require.NoError(t, err)
-	require.Equal(t, uint64(bobNode.ID), connResp.Target.NodeID)
-	require.Equal(t, "bob-pc.tailnet.example.com", connResp.Target.DNSName)
-	require.Equal(t, [][2]types.NodeID{{aliceNode.ID, bobNode.ID}}, svc.ActiveGrantPairs())
-	require.Equal(t, refreshBeforeConnect+1, backend.refreshCount)
+	require.Equal(
+		t,
+		uint64(bobNode.ID),
+		connResp.Target.NodeID,
+	)
+	require.Equal(
+		t,
+		"bob-pc.tailnet.example.com",
+		connResp.Target.DNSName,
+	)
+	require.Equal(
+		t,
+		[][2]types.NodeID{{aliceNode.ID, bobNode.ID}},
+		svc.ActiveGrantPairs(),
+	)
+	require.Equal(
+		t,
+		refreshBeforeConnect+1,
+		backend.refreshCount,
+	)
 
 	// Bob disabling assist immediately revokes active incoming grants!
 	disabled := false
@@ -365,7 +395,12 @@ func TestHTTPHandler_EndToEnd(t *testing.T) {
 		IsAdmin:           true,
 	})
 	require.NoError(t, err)
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/admin/bind-account", bytes.NewReader(bindBody))
+	req, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		ts.URL+"/admin/bind-account",
+		bytes.NewReader(bindBody),
+	)
 	require.NoError(t, err)
 	req.Header.Set("X-SyRemote-Admin-Token", "test-admin-token")
 	resp, err := http.DefaultClient.Do(req)
@@ -375,9 +410,16 @@ func TestHTTPHandler_EndToEnd(t *testing.T) {
 
 	// Login and fetch devices.
 	//nolint:gosec
-	loginBody, err := json.Marshal(LoginRequest{Username: "xiaochen", Password: "secret123"})
+	loginBody, err := json.Marshal(
+		LoginRequest{Username: "xiaochen", Password: "secret123"},
+	)
 	require.NoError(t, err)
-	loginReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/auth/login", bytes.NewReader(loginBody))
+	loginReq, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		ts.URL+"/auth/login",
+		bytes.NewReader(loginBody),
+	)
 	require.NoError(t, err)
 	loginReq.Header.Set("Content-Type", "application/json")
 	resp, err = http.DefaultClient.Do(loginReq)
@@ -392,7 +434,12 @@ func TestHTTPHandler_EndToEnd(t *testing.T) {
 	require.Equal(t, 1, authResp.Account.DevicesCount)
 
 	// Enroll endpoint mints one-time auth key.
-	enrollReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/devices/enroll", nil)
+	enrollReq, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		ts.URL+"/devices/enroll",
+		nil,
+	)
 	require.NoError(t, err)
 	enrollReq.Header.Set("Authorization", "Bearer "+authResp.Token)
 	resp, err = http.DefaultClient.Do(enrollReq)
@@ -406,7 +453,10 @@ func TestHTTPHandler_EndToEnd(t *testing.T) {
 	require.Equal(t, "hskey-auth-test-onetime-key", enrollResp.AuthKey)
 }
 
-var errSimulatedDeleteFail = errors.New("simulated backend delete failure")
+var (
+	errSimulatedGrantReload = errors.New("simulated grant reload failure")
+	errSimulatedDeleteFail  = errors.New("simulated backend delete failure")
+)
 
 type failOnceDeleteBackend struct {
 	*fakeBackend
@@ -443,9 +493,13 @@ func TestService_DeleteDeviceFailureAndRetryConsistency(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	aliceResp, err := svc.Register(RegisterRequest{Username: "alice", Password: "password123"})
+	aliceResp, err := svc.Register(
+		RegisterRequest{Username: "alice", Password: "password123"},
+	)
 	require.NoError(t, err)
-	bobResp, err := svc.Register(RegisterRequest{Username: "bob", Password: "password123"})
+	bobResp, err := svc.Register(
+		RegisterRequest{Username: "bob", Password: "password123"},
+	)
 	require.NoError(t, err)
 
 	aliceAcc, err := svc.AuthenticateToken(aliceResp.Token)
@@ -480,8 +534,17 @@ func TestService_DeleteDeviceFailureAndRetryConsistency(t *testing.T) {
 		Code:         bobAssist.Code,
 	})
 	require.NoError(t, err)
-	require.Equal(t, conn1.GrantID, conn2.GrantID)
-	require.Equal(t, conn1.ExpiresAt, conn2.ExpiresAt, "duplicate connect must not extend expiry")
+	require.Equal(
+		t,
+		conn1.GrantID,
+		conn2.GrantID,
+	)
+	require.Equal(
+		t,
+		conn1.ExpiresAt,
+		conn2.ExpiresAt,
+		"duplicate connect must not extend expiry",
+	)
 
 	// 1. Capture bob's product deviceId via ListDevices.
 	devsBefore, err := svc.ListDevices(bobAcc)
@@ -490,7 +553,11 @@ func TestService_DeleteDeviceFailureAndRetryConsistency(t *testing.T) {
 	origDeviceID := devsBefore[0].DeviceID
 	require.NotEmpty(t, origDeviceID)
 
-	want := DeviceExpectation{NodeKey: devsBefore[0].NodeKey, DeviceID: origDeviceID, Generation: devsBefore[0].BindingGeneration}
+	want := DeviceExpectation{
+		NodeKey:    devsBefore[0].NodeKey,
+		DeviceID:   origDeviceID,
+		Generation: devsBefore[0].BindingGeneration,
+	}
 	// 2. First DeleteDevice fails at backend.DeleteNode.
 	err = svc.DeleteDevice(bobAcc, uint64(bobNode.ID), want)
 	require.Error(t, err)
@@ -499,17 +566,30 @@ func TestService_DeleteDeviceFailureAndRetryConsistency(t *testing.T) {
 	devsAfterFail, err := svc.ListDevices(bobAcc)
 	require.NoError(t, err)
 	require.Len(t, devsAfterFail, 1)
-	require.Empty(t, devsAfterFail[0].DeviceID, "removed device must not be rebound on ListDevices")
+	require.Empty(
+		t,
+		devsAfterFail[0].DeviceID,
+		"removed device must not be rebound on ListDevices",
+	)
 	require.Equal(t, uint64(0), devsAfterFail[0].BindingGeneration)
 
 	var activeBindings int64
 	require.NoError(t, svc.db.Model(&DeviceNodeBinding{}).
 		Where("node_id = ? AND revoked_at IS NULL", uint64(bobNode.ID)).
 		Count(&activeBindings).Error)
-	require.Equal(t, int64(0), activeBindings, "removed device must have 0 active bindings")
+	require.Equal(
+		t,
+		int64(0),
+		activeBindings,
+		"removed device must have 0 active bindings",
+	)
 
 	// ActiveGrantPairs must already be cleared even though backend delete failed.
-	require.Empty(t, svc.ActiveGrantPairs(), "revoked grant cache must be cleared on delete failure")
+	require.Empty(
+		t,
+		svc.ActiveGrantPairs(),
+		"revoked grant cache must be cleared on delete failure",
+	)
 
 	require.Equal(t, &want, devsAfterFail[0].PendingRemoval)
 	_, err = svc.RenameDevice(bobAcc, uint64(bobNode.ID), "other", want)
@@ -530,9 +610,13 @@ func TestService_UpdateAssistConfigDisableRetriesPolicySync(t *testing.T) {
 	now := time.Date(2026, 4, 15, 10, 0, 0, 0, time.UTC)
 	svc, backend := openTestService(t, false, &now)
 
-	aliceResp, err := svc.Register(RegisterRequest{Username: "alice", Password: "password123"})
+	aliceResp, err := svc.Register(
+		RegisterRequest{Username: "alice", Password: "password123"},
+	)
 	require.NoError(t, err)
-	bobResp, err := svc.Register(RegisterRequest{Username: "bob", Password: "password123"})
+	bobResp, err := svc.Register(
+		RegisterRequest{Username: "bob", Password: "password123"},
+	)
 	require.NoError(t, err)
 
 	aliceAcc, err := svc.AuthenticateToken(aliceResp.Token)
@@ -573,7 +657,11 @@ func TestService_UpdateAssistConfigDisableRetriesPolicySync(t *testing.T) {
 		AssistEnabled: &off,
 	})
 	require.NoError(t, err)
-	require.Empty(t, svc.ActiveGrantPairs(), "retry disable must sync grant cache even if already disabled")
+	require.Empty(
+		t,
+		svc.ActiveGrantPairs(),
+		"retry disable must sync grant cache even if already disabled",
+	)
 }
 
 func TestService_A03_DeleteUnboundNodeFailureNeverRebinds(t *testing.T) {
@@ -593,7 +681,9 @@ func TestService_A03_DeleteUnboundNodeFailureNeverRebinds(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	bobResp, err := svc.Register(RegisterRequest{Username: "bob", Password: "password123"})
+	bobResp, err := svc.Register(
+		RegisterRequest{Username: "bob", Password: "password123"},
+	)
 	require.NoError(t, err)
 	bobAcc, err := svc.AuthenticateToken(bobResp.Token)
 	require.NoError(t, err)
@@ -608,7 +698,11 @@ func TestService_A03_DeleteUnboundNodeFailureNeverRebinds(t *testing.T) {
 	devs, err := svc.ListDevices(bobAcc)
 	require.NoError(t, err)
 	require.Len(t, devs, 1)
-	require.Empty(t, devs[0].DeviceID, "unbound node failed during delete must not be rebound")
+	require.Empty(
+		t,
+		devs[0].DeviceID,
+		"unbound node failed during delete must not be rebound",
+	)
 	require.Equal(t, uint64(0), devs[0].BindingGeneration)
 }
 
@@ -627,9 +721,13 @@ func TestService_A04_ReloadFailureOnDeleteCanRecoverByRetry(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	aliceResp, err := svc.Register(RegisterRequest{Username: "alice", Password: "password123"})
+	aliceResp, err := svc.Register(
+		RegisterRequest{Username: "alice", Password: "password123"},
+	)
 	require.NoError(t, err)
-	bobResp, err := svc.Register(RegisterRequest{Username: "bob", Password: "password123"})
+	bobResp, err := svc.Register(
+		RegisterRequest{Username: "bob", Password: "password123"},
+	)
 	require.NoError(t, err)
 
 	aliceAcc, err := svc.AuthenticateToken(aliceResp.Token)
@@ -657,13 +755,16 @@ func TestService_A04_ReloadFailureOnDeleteCanRecoverByRetry(t *testing.T) {
 
 	// Inject a single query error on syremote_assist_grants right when reloadActiveGrants runs.
 	failOnce := true
-	errSimulatedGrantReload := errors.New("simulated grant reload failure")
-	err = db.Callback().Query().Before("gorm:query").Register("test:fail_grant_reload_once", func(tx *gorm.DB) {
-		if failOnce && tx.Statement.Table == "syremote_assist_grants" {
-			failOnce = false
-			_ = tx.AddError(errSimulatedGrantReload)
-		}
-	})
+
+	err = db.Callback().
+		Query().
+		Before("gorm:query").
+		Register("test:fail_grant_reload_once", func(tx *gorm.DB) {
+			if failOnce && tx.Statement.Table == "syremote_assist_grants" {
+				failOnce = false
+				_ = tx.AddError(errSimulatedGrantReload)
+			}
+		})
 	require.NoError(t, err)
 
 	err = svc.removeForTest(bobAcc, uint64(bobNode.ID))
@@ -672,7 +773,11 @@ func TestService_A04_ReloadFailureOnDeleteCanRecoverByRetry(t *testing.T) {
 	// Retry DeleteDevice must succeed and clear stale ActiveGrantPairs.
 	err = svc.removeForTest(bobAcc, uint64(bobNode.ID))
 	require.NoError(t, err)
-	require.Empty(t, svc.ActiveGrantPairs(), "retry delete must clear stale ActiveGrantPairs")
+	require.Empty(
+		t,
+		svc.ActiveGrantPairs(),
+		"retry delete must clear stale ActiveGrantPairs",
+	)
 }
 
 func TestService_A05_OwnershipConflictNeverReturnsBinding(t *testing.T) {
@@ -681,9 +786,13 @@ func TestService_A05_OwnershipConflictNeverReturnsBinding(t *testing.T) {
 	now := time.Date(2026, 4, 15, 10, 0, 0, 0, time.UTC)
 	svc, backend := openTestService(t, false, &now)
 
-	aliceResp, err := svc.Register(RegisterRequest{Username: "alice", Password: "password123"})
+	aliceResp, err := svc.Register(
+		RegisterRequest{Username: "alice", Password: "password123"},
+	)
 	require.NoError(t, err)
-	bobResp, err := svc.Register(RegisterRequest{Username: "bob", Password: "password123"})
+	bobResp, err := svc.Register(
+		RegisterRequest{Username: "bob", Password: "password123"},
+	)
 	require.NoError(t, err)
 
 	aliceAcc, err := svc.AuthenticateToken(aliceResp.Token)
@@ -708,7 +817,11 @@ func TestService_A05_OwnershipConflictNeverReturnsBinding(t *testing.T) {
 	devsAfter, err := svc.ListDevices(bobAcc)
 	require.NoError(t, err)
 	require.Len(t, devsAfter, 1)
-	require.Empty(t, devsAfter[0].DeviceID, "conflicting ownership must not return binding")
+	require.Empty(
+		t,
+		devsAfter[0].DeviceID,
+		"conflicting ownership must not return binding",
+	)
 	require.Equal(t, uint64(0), devsAfter[0].BindingGeneration)
 	require.Equal(t, uint64(bobNode.ID), devsAfter[0].ID)
 }
@@ -724,14 +837,46 @@ func TestService_C02_AutoMigrateDetectsDuplicateActiveBindings(t *testing.T) {
 
 func testBindingMigration(t *testing.T, db *gorm.DB) {
 	t.Helper()
+
 	var err error
 	// Simulate legacy schema WITHOUT the partial unique index.
-	require.NoError(t, db.AutoMigrate(&Account{}, &InviteCode{}, &AssistDevice{}, &AssistGrant{}, &ProductDevice{}, &DeviceNodeBinding{}))
+	require.NoError(
+		t,
+		db.AutoMigrate(
+			&Account{},
+			&InviteCode{},
+			&AssistDevice{},
+			&AssistGrant{},
+			&ProductDevice{},
+			&DeviceNodeBinding{},
+		),
+	)
+
 	now := time.Date(2026, 4, 15, 10, 0, 0, 0, time.UTC)
 
 	// Insert two active (unrevoked) bindings for the same node_id.
-	require.NoError(t, db.Create(&DeviceNodeBinding{DeviceID: "dev_a", NodeID: 777, Generation: 1, BoundAt: now}).Error)
-	require.NoError(t, db.Create(&DeviceNodeBinding{DeviceID: "dev_b", NodeID: 777, Generation: 1, BoundAt: now}).Error)
+	require.NoError(
+		t,
+		db.Create(
+			&DeviceNodeBinding{
+				DeviceID:   "dev_a",
+				NodeID:     777,
+				Generation: 1,
+				BoundAt:    now,
+			},
+		).Error,
+	)
+	require.NoError(
+		t,
+		db.Create(
+			&DeviceNodeBinding{
+				DeviceID:   "dev_b",
+				NodeID:     777,
+				Generation: 1,
+				BoundAt:    now,
+			},
+		).Error,
+	)
 
 	// NewService / AutoMigrate must fail clearly with duplicate binding conflict report (NOT silent drop).
 	_, err = NewService(db, newFakeBackend(), Options{
@@ -752,15 +897,30 @@ func testBindingMigration(t *testing.T, db *gorm.DB) {
 	})
 	require.NoError(t, err)
 
-	svc, err := NewService(db, newFakeBackend(), Options{Secret: []byte("test-secret-key-32-bytes-long-ok")})
+	svc, err := NewService(
+		db,
+		newFakeBackend(),
+		Options{Secret: []byte("test-secret-key-32-bytes-long-ok")},
+	)
 	require.NoError(t, err)
 	require.NoError(t, svc.AutoMigrate())
+
 	var history []DeviceNodeBinding
 	require.NoError(t, db.Where("node_id = ?", 777).Order("id").Find(&history).Error)
 	require.Len(t, history, 2)
 	require.NotNil(t, history[0].RevokedAt)
 	require.Nil(t, history[1].RevokedAt)
-	require.Error(t, db.Create(&DeviceNodeBinding{DeviceID: "dev_c", NodeID: 777, Generation: 2, BoundAt: now}).Error)
+	require.Error(
+		t,
+		db.Create(
+			&DeviceNodeBinding{
+				DeviceID:   "dev_c",
+				NodeID:     777,
+				Generation: 2,
+				BoundAt:    now,
+			},
+		).Error,
+	)
 }
 
 func TestService_C03_DeletingNodeRejectsReEnableAssist(t *testing.T) {
@@ -779,10 +939,13 @@ func TestService_C03_DeletingNodeRejectsReEnableAssist(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	bobResp, err := svc.Register(RegisterRequest{Username: "bob", Password: "password123"})
+	bobResp, err := svc.Register(
+		RegisterRequest{Username: "bob", Password: "password123"},
+	)
 	require.NoError(t, err)
 	bobAcc, err := svc.AuthenticateToken(bobResp.Token)
 	require.NoError(t, err)
+
 	bobNode := base.addNode(bobAcc.HeadscaleUserID, "bob-pc", "100.64.0.2")
 
 	// First delete fails at backend, leaving node in removing tombstone state.
@@ -808,10 +971,13 @@ func TestService_C04_NodeKeyMismatchDoesNotReturnBinding(t *testing.T) {
 	now := time.Date(2026, 4, 15, 10, 0, 0, 0, time.UTC)
 	svc, backend := openTestService(t, false, &now)
 
-	bobResp, err := svc.Register(RegisterRequest{Username: "bob", Password: "password123"})
+	bobResp, err := svc.Register(
+		RegisterRequest{Username: "bob", Password: "password123"},
+	)
 	require.NoError(t, err)
 	bobAcc, err := svc.AuthenticateToken(bobResp.Token)
 	require.NoError(t, err)
+
 	bobNode := backend.addNode(bobAcc.HeadscaleUserID, "bob-pc", "100.64.0.2")
 
 	devsBefore, err := svc.ListDevices(bobAcc)
@@ -827,11 +993,17 @@ func TestService_C04_NodeKeyMismatchDoesNotReturnBinding(t *testing.T) {
 	devsAfter, err := svc.ListDevices(bobAcc)
 	require.NoError(t, err)
 	require.Len(t, devsAfter, 1)
-	require.Empty(t, devsAfter[0].DeviceID, "mismatched node_key must not return original deviceId")
+	require.Empty(
+		t,
+		devsAfter[0].DeviceID,
+		"mismatched node_key must not return original deviceId",
+	)
 	require.Equal(t, uint64(0), devsAfter[0].BindingGeneration)
 }
 
-func TestService_D02_RemovingHelperCannotConnectAndGetAssistSelfDoesNotRecreate(t *testing.T) {
+func TestService_D02_RemovingHelperCannotConnectAndGetAssistSelfDoesNotRecreate(
+	t *testing.T,
+) {
 	t.Parallel()
 
 	now := time.Date(2026, 4, 15, 10, 0, 0, 0, time.UTC)
@@ -847,9 +1019,13 @@ func TestService_D02_RemovingHelperCannotConnectAndGetAssistSelfDoesNotRecreate(
 	})
 	require.NoError(t, err)
 
-	aliceResp, err := svc.Register(RegisterRequest{Username: "alice", Password: "password123"})
+	aliceResp, err := svc.Register(
+		RegisterRequest{Username: "alice", Password: "password123"},
+	)
 	require.NoError(t, err)
-	bobResp, err := svc.Register(RegisterRequest{Username: "bob", Password: "password123"})
+	bobResp, err := svc.Register(
+		RegisterRequest{Username: "bob", Password: "password123"},
+	)
 	require.NoError(t, err)
 
 	aliceAcc, err := svc.AuthenticateToken(aliceResp.Token)
@@ -869,15 +1045,29 @@ func TestService_D02_RemovingHelperCannotConnectAndGetAssistSelfDoesNotRecreate(
 
 	// Pause after reading the target, then commit removal before grant issuance.
 	fired := false
-	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:remove", func(tx *gorm.DB) {
-		if !fired && tx.Statement.Table == "syremote_assist_devices" {
-			fired = true
-			require.Error(t, svc.removeForTest(aliceAcc, uint64(aliceNode.ID)))
-		}
-	}))
+
+	require.NoError(
+		t,
+		db.Callback().
+			Query().
+			After("gorm:query").
+			Register("test:remove", func(tx *gorm.DB) {
+				if !fired && tx.Statement.Table == "syremote_assist_devices" {
+					fired = true
+
+					require.Error(t, svc.removeForTest(aliceAcc, uint64(aliceNode.ID)))
+				}
+			}),
+	)
+
 	_, err = svc.ConnectAssist(aliceAcc, AssistConnectRequest{
-		HelperNodeID: uint64(aliceNode.ID), PartnerID: bobAssist.PartnerID, Code: bobAssist.Code,
+		HelperNodeID: uint64(
+			aliceNode.ID,
+		),
+		PartnerID: bobAssist.PartnerID,
+		Code:      bobAssist.Code,
 	})
+
 	require.True(t, fired)
 	require.Error(t, err)
 	require.Empty(t, svc.ActiveGrantPairs())
@@ -889,6 +1079,7 @@ func TestService_D02_RemovingHelperCannotConnectAndGetAssistSelfDoesNotRecreate(
 		Code:         bobAssist.Code,
 	})
 	require.Error(t, err)
+
 	var ae *APIError
 	require.ErrorAs(t, err, &ae)
 	require.Equal(t, "DEVICE_REMOVING", ae.Code)
@@ -897,6 +1088,7 @@ func TestService_D02_RemovingHelperCannotConnectAndGetAssistSelfDoesNotRecreate(
 	// D02: GetAssistSelf on removing helper must NOT recreate syremote_assist_devices row.
 	_, err = svc.GetAssistSelf(aliceAcc, uint64(aliceNode.ID), "")
 	require.Error(t, err)
+
 	off, custom := false, "abcdef123"
 	for _, req := range []AssistConfigRequest{
 		{RefreshCode: true}, {AssistEnabled: &off}, {CustomCode: &custom},
@@ -905,9 +1097,21 @@ func TestService_D02_RemovingHelperCannotConnectAndGetAssistSelfDoesNotRecreate(
 		_, err = svc.UpdateAssistConfig(aliceAcc, req)
 		require.Error(t, err)
 	}
+
 	var cnt int64
-	require.NoError(t, db.Model(&AssistDevice{}).Where("node_id = ?", uint64(aliceNode.ID)).Count(&cnt).Error)
-	require.Equal(t, int64(0), cnt, "GetAssistSelf must not recreate assist row on removing device")
+	require.NoError(
+		t,
+		db.Model(&AssistDevice{}).
+			Where("node_id = ?", uint64(aliceNode.ID)).
+			Count(&cnt).
+			Error,
+	)
+	require.Equal(
+		t,
+		int64(0),
+		cnt,
+		"GetAssistSelf must not recreate assist row on removing device",
+	)
 }
 
 func TestService_D03_EmptyStoredNodeKeyDoesNotReturnBinding(t *testing.T) {
@@ -916,10 +1120,13 @@ func TestService_D03_EmptyStoredNodeKeyDoesNotReturnBinding(t *testing.T) {
 	now := time.Date(2026, 4, 15, 10, 0, 0, 0, time.UTC)
 	svc, backend := openTestService(t, false, &now)
 
-	bobResp, err := svc.Register(RegisterRequest{Username: "bob", Password: "password123"})
+	bobResp, err := svc.Register(
+		RegisterRequest{Username: "bob", Password: "password123"},
+	)
 	require.NoError(t, err)
 	bobAcc, err := svc.AuthenticateToken(bobResp.Token)
 	require.NoError(t, err)
+
 	bobNode := backend.addNode(bobAcc.HeadscaleUserID, "bob-pc", "100.64.0.2")
 
 	devsBefore, err := svc.ListDevices(bobAcc)
@@ -935,27 +1142,35 @@ func TestService_D03_EmptyStoredNodeKeyDoesNotReturnBinding(t *testing.T) {
 	devsAfter, err := svc.ListDevices(bobAcc)
 	require.NoError(t, err)
 	require.Len(t, devsAfter, 1)
-	require.Empty(t, devsAfter[0].DeviceID, "empty stored node_key must not validate binding")
+	require.Empty(
+		t,
+		devsAfter[0].DeviceID,
+		"empty stored node_key must not validate binding",
+	)
 	require.Equal(t, uint64(0), devsAfter[0].BindingGeneration)
 }
 
 func (s *Service) removeForTest(acc *Account, id uint64) error {
 	s.lifecycle.Lock()
 	defer s.lifecycle.Unlock()
+
 	return s.removeNodeLocked(acc, id, nil)
 }
 
 func TestDeviceManagementUsesDisplayedBinding(t *testing.T) {
 	t.Parallel()
+
 	now := time.Now()
 	svc, backend := openTestService(t, false, &now)
 	auth, err := svc.Register(RegisterRequest{Username: "alice", Password: "password123"})
 	require.NoError(t, err)
 	acc, err := svc.AuthenticateToken(auth.Token)
 	require.NoError(t, err)
+
 	node := backend.addNode(acc.HeadscaleUserID, "desk", "100.64.0.1")
 	list, err := svc.ListDevices(acc)
 	require.NoError(t, err)
+
 	d := list[0]
 	server := NewHandler(svc)
 	send := func(method string, want DeviceExpectation) int {
@@ -963,22 +1178,36 @@ func TestDeviceManagementUsesDisplayedBinding(t *testing.T) {
 		if method == http.MethodPatch {
 			body["name"] = "newname"
 		}
+
 		raw, e := json.Marshal(body)
 		require.NoError(t, e)
-		r := httptest.NewRequest(method, "/devices/"+strconv.FormatUint(uint64(node.ID), 10), bytes.NewReader(raw))
+		r := httptest.NewRequestWithContext(
+			t.Context(),
+			method,
+			"/devices/"+strconv.FormatUint(uint64(node.ID), 10),
+			bytes.NewReader(raw),
+		)
 		r.Header.Set("Authorization", "Bearer "+auth.Token)
 		r.Header.Set("Content-Type", "application/json")
+
 		w := httptest.NewRecorder()
 		server.ServeHTTP(w, r)
+
 		return w.Code
 	}
-	current := DeviceExpectation{NodeKey: d.NodeKey, DeviceID: d.DeviceID, Generation: d.BindingGeneration}
+	current := DeviceExpectation{
+		NodeKey:    d.NodeKey,
+		DeviceID:   d.DeviceID,
+		Generation: d.BindingGeneration,
+	}
 	stale := current
 	stale.Generation++
+
 	for _, method := range []string{http.MethodPatch, http.MethodDelete} {
 		require.Equal(t, http.StatusConflict, send(method, DeviceExpectation{}))
 		require.Equal(t, http.StatusConflict, send(method, stale))
 	}
+
 	require.Equal(t, http.StatusOK, send(http.MethodPatch, current))
 	require.Equal(t, "newname", node.GivenName)
 	require.Equal(t, http.StatusOK, send(http.MethodDelete, current))
@@ -986,20 +1215,33 @@ func TestDeviceManagementUsesDisplayedBinding(t *testing.T) {
 
 func TestAssistRevisionRejectsStaleEnable(t *testing.T) {
 	t.Parallel()
+
 	now := time.Now()
 	svc, b := openTestService(t, false, &now)
 	auth, err := svc.Register(RegisterRequest{Username: "alice", Password: "password123"})
 	require.NoError(t, err)
 	acc, err := svc.AuthenticateToken(auth.Token)
 	require.NoError(t, err)
+
 	id := uint64(b.addNode(acc.HeadscaleUserID, "desk", "100.64.0.1").ID)
 	before, err := svc.GetAssistSelf(acc, id, "")
 	require.NoError(t, err)
+
 	on, off := true, false
-	after, err := svc.UpdateAssistConfig(acc, AssistConfigRequest{NodeID: id, AssistEnabled: &off})
+	after, err := svc.UpdateAssistConfig(
+		acc,
+		AssistConfigRequest{NodeID: id, AssistEnabled: &off},
+	)
 	require.NoError(t, err)
 	require.Greater(t, after.Revision, before.Revision)
-	_, err = svc.UpdateAssistConfig(acc, AssistConfigRequest{NodeID: id, AssistEnabled: &on, ExpectedRevision: &before.Revision})
+	_, err = svc.UpdateAssistConfig(
+		acc,
+		AssistConfigRequest{
+			NodeID:           id,
+			AssistEnabled:    &on,
+			ExpectedRevision: &before.Revision,
+		},
+	)
 	require.Error(t, err)
 	fresh, err := svc.GetAssistSelf(acc, id, "")
 	require.NoError(t, err)
@@ -1008,30 +1250,39 @@ func TestAssistRevisionRejectsStaleEnable(t *testing.T) {
 
 func TestRevokeAndExpiryAreScopedToTheGrantedPair(t *testing.T) {
 	t.Parallel()
+
 	now := time.Now()
 	svc, b := openTestService(t, false, &now)
 	register := func(name string) *Account {
-		auth, err := svc.Register(RegisterRequest{Username: name, Password: "password123"})
+		auth, err := svc.Register(
+			RegisterRequest{Username: name, Password: "password123"},
+		)
 		require.NoError(t, err)
 		account, err := svc.AuthenticateToken(auth.Token)
 		require.NoError(t, err)
+
 		return account
 	}
 	helper, target := register("alice"), register("bob")
 	h := b.addNode(helper.HeadscaleUserID, "laptop", "100.64.0.1")
 	connect := func(node *types.Node) *AssistConnectResponse {
 		on := true
-		self, err := svc.UpdateAssistConfig(target, AssistConfigRequest{NodeID: uint64(node.ID), AssistEnabled: &on})
+		self, err := svc.UpdateAssistConfig(
+			target,
+			AssistConfigRequest{NodeID: uint64(node.ID), AssistEnabled: &on},
+		)
 		require.NoError(t, err)
 		result, err := svc.ConnectAssist(helper, AssistConnectRequest{
 			HelperNodeID: uint64(h.ID), PartnerID: self.PartnerID, Code: self.Code,
 		})
 		require.NoError(t, err)
+
 		return result
 	}
 	first := connect(b.addNode(target.HeadscaleUserID, "desk", "100.64.0.2"))
 	other := b.addNode(target.HeadscaleUserID, "spare", "100.64.0.3")
 	second := connect(other)
+
 	require.Len(t, svc.ActiveGrantPairs(), 2)
 	require.NoError(t, svc.RevokeAssistGrant(target, first.GrantID))
 	require.NoError(t, svc.RevokeAssistGrant(helper, first.GrantID))
@@ -1041,6 +1292,7 @@ func TestRevokeAndExpiryAreScopedToTheGrantedPair(t *testing.T) {
 	require.Len(t, grants, 1)
 	require.Equal(t, second.GrantID, grants[0].ID)
 	now = second.ExpiresAt.Add(time.Second)
+
 	require.Equal(t, 1, svc.SweepExpiredGrants())
 	require.Empty(t, svc.ActiveGrantPairs())
 }
@@ -1068,6 +1320,7 @@ func TestResetPasswordAndForcedChange(t *testing.T) {
 
 	_, err = svc.AuthenticateToken(reg.Token)
 	require.Error(t, err)
+
 	var apiErr *APIError
 	require.ErrorAs(t, err, &apiErr)
 	require.Equal(t, "TOKEN_REVOKED", apiErr.Code)
@@ -1081,16 +1334,18 @@ func TestResetPasswordAndForcedChange(t *testing.T) {
 	require.True(t, tmpLogin.Account.MustChangePassword)
 
 	// Business endpoints must be blocked until password is changed.
-	devReq := httptest.NewRequest(http.MethodGet, "/devices", nil)
+	devReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/devices", nil)
 	devReq.Header.Set("Authorization", "Bearer "+tmpLogin.Token)
+
 	devRec := httptest.NewRecorder()
 	handler.ServeHTTP(devRec, devReq)
 	require.Equal(t, http.StatusForbidden, devRec.Code)
 	require.Contains(t, devRec.Body.String(), "PASSWORD_CHANGE_REQUIRED")
 
 	// /auth/me remains accessible so clients can discover mustChangePassword.
-	meReq := httptest.NewRequest(http.MethodGet, "/auth/me", nil)
+	meReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/auth/me", nil)
 	meReq.Header.Set("Authorization", "Bearer "+tmpLogin.Token)
+
 	meRec := httptest.NewRecorder()
 	handler.ServeHTTP(meRec, meReq)
 	require.Equal(t, http.StatusOK, meRec.Code)
@@ -1102,9 +1357,15 @@ func TestResetPasswordAndForcedChange(t *testing.T) {
 		NewPassword:     "new-strong-password",
 	})
 	require.NoError(t, err)
-	chReq := httptest.NewRequest(http.MethodPost, "/auth/change-password", bytes.NewReader(chBody))
+	chReq := httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"/auth/change-password",
+		bytes.NewReader(chBody),
+	)
 	chReq.Header.Set("Authorization", "Bearer "+tmpLogin.Token)
 	chReq.Header.Set("Content-Type", "application/json")
+
 	chRec := httptest.NewRecorder()
 	handler.ServeHTTP(chRec, chReq)
 	require.Equal(t, http.StatusOK, chRec.Code)
@@ -1119,8 +1380,9 @@ func TestResetPasswordAndForcedChange(t *testing.T) {
 	require.Error(t, err)
 
 	// New token can access business endpoints.
-	okReq := httptest.NewRequest(http.MethodGet, "/devices", nil)
+	okReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/devices", nil)
 	okReq.Header.Set("Authorization", "Bearer "+changed.Token)
+
 	okRec := httptest.NewRecorder()
 	handler.ServeHTTP(okRec, okReq)
 	require.Equal(t, http.StatusOK, okRec.Code)

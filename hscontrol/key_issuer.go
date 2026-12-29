@@ -188,10 +188,13 @@ func (h *Headscale) initKeyIssuer() error {
 					return keyissuer.InviteCodeResult{}, keyissuer.ErrInviteCodeDisabled
 				}
 
-				row, err := h.syremoteSvc.CreateInviteCode(createdBy, syremote.CreateInviteCodeRequest{
-					MaxUses:  maxUses,
-					TTLHours: ttlHours,
-				})
+				row, err := h.syremoteSvc.CreateInviteCode(
+					createdBy,
+					syremote.CreateInviteCodeRequest{
+						MaxUses:  maxUses,
+						TTLHours: ttlHours,
+					},
+				)
 				if err != nil {
 					return keyissuer.InviteCodeResult{}, err
 				}

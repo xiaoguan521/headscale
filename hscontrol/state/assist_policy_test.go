@@ -180,8 +180,14 @@ func TestAssistPolicyOverlay_IsolatesAndBridgesSinglePair(t *testing.T) {
 
 	b1RulesAfter, err := overlay.FilterForNode(b1.View())
 	require.NoError(t, err)
-	require.False(t, hasProtoPortRule(b1RulesAfter, "100.64.0.10", "100.64.0.20", 6, 443))
-	require.False(t, hasProtoPortRule(b1RulesAfter, "100.64.0.10", "100.64.0.20", 17, 50000))
+	require.False(
+		t,
+		hasProtoPortRule(b1RulesAfter, "100.64.0.10", "100.64.0.20", 6, 443),
+	)
+	require.False(
+		t,
+		hasProtoPortRule(b1RulesAfter, "100.64.0.10", "100.64.0.20", 17, 50000),
+	)
 }
 
 func hasAllowRule(rules []tailcfg.FilterRule, srcIP, dstIP string) bool {
@@ -200,7 +206,12 @@ func hasAllowRule(rules []tailcfg.FilterRule, srcIP, dstIP string) bool {
 	return false
 }
 
-func hasProtoPortRule(rules []tailcfg.FilterRule, srcIP, dstIP string, proto int, port uint16) bool {
+func hasProtoPortRule(
+	rules []tailcfg.FilterRule,
+	srcIP, dstIP string,
+	proto int,
+	port uint16,
+) bool {
 	for _, r := range rules {
 		if !slices.Contains(r.SrcIPs, srcIP) {
 			continue

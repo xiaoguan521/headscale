@@ -93,12 +93,16 @@ type Service struct {
 }
 
 var (
-	errDatabaseNil            = errors.New("syremote: database is nil")
-	errBackendNil             = errors.New("syremote: backend is nil")
-	errTokenSecretEmpty       = errors.New("syremote: token secret is empty")
-	errBindingUnavailable     = errors.New("syremote: node is not eligible for product binding")
+	errDatabaseNil        = errors.New("syremote: database is nil")
+	errBackendNil         = errors.New("syremote: backend is nil")
+	errTokenSecretEmpty   = errors.New("syremote: token secret is empty")
+	errBindingUnavailable = errors.New(
+		"syremote: node is not eligible for product binding",
+	)
 	errPartnerIDExhausted     = errors.New("exhausted partner ID allocation attempts")
-	errDuplicateActiveBinding = errors.New("syremote: duplicate active node bindings detected")
+	errDuplicateActiveBinding = errors.New(
+		"syremote: duplicate active node bindings detected",
+	)
 )
 
 // NewService constructs and migrates a SyRemote [Service].
@@ -137,11 +141,13 @@ func NewService(db *gorm.DB, backend Backend, opts Options) (*Service, error) {
 		activeIDs: make(map[uint64]time.Time),
 	}
 
-	if err := s.AutoMigrate(); err != nil {
+	err := s.AutoMigrate()
+	if err != nil {
 		return nil, err
 	}
 
-	if err := s.reloadActiveGrants(); err != nil {
+	err = s.reloadActiveGrants()
+	if err != nil {
 		return nil, err
 	}
 
@@ -151,14 +157,15 @@ func NewService(db *gorm.DB, backend Backend, opts Options) (*Service, error) {
 // AutoMigrate creates or updates SyRemote's namespaced tables and enforces
 // at most one active node binding per Headscale node (A05/C02/R09).
 func (s *Service) AutoMigrate() error {
-	if err := s.db.AutoMigrate(
+	err := s.db.AutoMigrate(
 		&Account{},
 		&InviteCode{},
 		&AssistDevice{},
 		&AssistGrant{},
 		&ProductDevice{},
 		&DeviceNodeBinding{},
-	); err != nil {
+	)
+	if err != nil {
 		return err
 	}
 
@@ -170,18 +177,22 @@ func (s *Service) AutoMigrate() error {
 	}
 
 	var dups []dupRow
-	if err := s.db.Model(&DeviceNodeBinding{}).
+
+	err = s.db.Model(&DeviceNodeBinding{}).
 		Select("node_id, COUNT(*) AS cnt").
 		Where("revoked_at IS NULL").
 		Group("node_id").
 		Having("COUNT(*) > 1").
-		Scan(&dups).Error; err != nil {
+		Scan(&dups).Error
+	if err != nil {
 		return fmt.Errorf("checking duplicate active node bindings: %w", err)
 	}
 
 	if len(dups) > 0 {
 		const maxShown = 10
+
 		shown := min(len(dups), maxShown)
+
 		ids := make([]string, 0, shown)
 		for _, d := range dups[:shown] {
 			ids = append(ids, fmt.Sprintf("%d(x%d)", d.NodeID, d.Cnt))
@@ -232,6 +243,7 @@ func (s *Service) SweepExpiredGrants() int {
 	now := s.now()
 
 	s.grantsMu.RLock()
+
 	expiredCount := 0
 
 	for _, exp := range s.activeIDs {
@@ -246,7 +258,8 @@ func (s *Service) SweepExpiredGrants() int {
 		return 0
 	}
 
-	if err := s.reloadActiveGrants(); err == nil {
+	err := s.reloadActiveGrants()
+	if err == nil {
 		s.backend.RefreshAssistPolicy()
 	}
 
@@ -441,20 +454,22 @@ func (s *Service) Health() HealthResponse {
 func (s *Service) AuthenticateToken(token string) (*Account, error) {
 	claims, err := s.codec.verify(token, s.now())
 	if err != nil {
-		return nil, apiErr(http.StatusUnauthorized, "UNAUTHORIZED", "登录状态已失效，请重新登录")
+		return nil, apiErr(http.StatusUnauthorized, "UNAUTHORIZED", msgExpiredLogin)
 	}
 
 	var acc Account
-	if err := s.db.First(&acc, claims.Sub).Error; err != nil {
+
+	err = s.db.First(&acc, claims.Sub).Error
+	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, apiErr(http.StatusUnauthorized, "UNAUTHORIZED", "账号不存在或已被删除")
+			return nil, apiErr(http.StatusUnauthorized, "UNAUTHORIZED", msgDeletedAccount)
 		}
 
 		return nil, err
 	}
 
 	if claims.Ver != acc.TokenVersion {
-		return nil, apiErr(http.StatusUnauthorized, "TOKEN_REVOKED", "密码已变更，请使用新密码重新登录")
+		return nil, apiErr(http.StatusUnauthorized, "TOKEN_REVOKED", msgTokenRevoked)
 	}
 
 	return &acc, nil
@@ -466,12 +481,12 @@ func (s *Service) Register(req RegisterRequest) (*AuthResponse, error) {
 		return nil, apiErr(
 			http.StatusBadRequest,
 			"INVALID_USERNAME",
-			"用户名需为 3-32 位小写字母、数字、下划线或连字符，且以字母或数字开头",
+			msgUsernameRules,
 		)
 	}
 
 	if len(req.Password) < 6 || len(req.Password) > 128 {
-		return nil, apiErr(http.StatusBadRequest, "INVALID_PASSWORD", "密码长度需在 6-128 位之间")
+		return nil, apiErr(http.StatusBadRequest, "INVALID_PASSWORD", msgPasswordLength)
 	}
 
 	displayName := strings.TrimSpace(req.DisplayName)
@@ -481,14 +496,20 @@ func (s *Service) Register(req RegisterRequest) (*AuthResponse, error) {
 
 	// Check existing account first.
 	var existing Account
-	if err := s.db.Where("username = ?", username).First(&existing).Error; err == nil {
-		return nil, apiErr(http.StatusConflict, "USERNAME_TAKEN", "该用户名已被注册")
+
+	err := s.db.Where("username = ?", username).First(&existing).Error
+	if err == nil {
+		return nil, apiErr(http.StatusConflict, "USERNAME_TAKEN", msgAlreadyRegistered)
 	}
 
 	// Also reject if Headscale already has a user with the same name to avoid
 	// silently hijacking a pre-existing Headscale user group.
-	if existingHS, err := s.backend.GetUserByName(username); err == nil && existingHS != nil {
-		return nil, apiErr(http.StatusConflict, "USERNAME_TAKEN", "该用户名已被占用")
+	existingHS, err := s.backend.GetUserByName(
+		username,
+	)
+	if err == nil &&
+		existingHS != nil {
+		return nil, apiErr(http.StatusConflict, "USERNAME_TAKEN", msgNameTaken)
 	}
 
 	// Validate invite code if required (or if provided).
@@ -498,21 +519,27 @@ func (s *Service) Register(req RegisterRequest) (*AuthResponse, error) {
 
 	if s.opts.RequireInviteCode || inviteCode != "" {
 		if inviteCode == "" {
-			return nil, apiErr(http.StatusForbidden, "INVITE_REQUIRED", "当前服务器需要邀请码才能注册")
+			return nil, apiErr(http.StatusForbidden, "INVITE_REQUIRED", msgInviteRequired)
 		}
 
 		var row InviteCode
-		if err := s.db.Where("code = ?", inviteCode).First(&row).Error; err != nil {
-			return nil, apiErr(http.StatusForbidden, "INVALID_INVITE", "邀请码无效")
+
+		err := s.db.Where("code = ?", inviteCode).First(&row).Error
+		if err != nil {
+			return nil, apiErr(http.StatusForbidden, "INVALID_INVITE", msgInviteInvalid)
 		}
 
 		now := s.now()
 		if row.RevokedAt != nil || (row.ExpiresAt != nil && !row.ExpiresAt.After(now)) {
-			return nil, apiErr(http.StatusForbidden, "INVITE_EXPIRED", "邀请码已过期或失效")
+			return nil, apiErr(http.StatusForbidden, "INVITE_EXPIRED", msgInviteExpired)
 		}
 
 		if row.MaxUses > 0 && row.UsedCount >= row.MaxUses {
-			return nil, apiErr(http.StatusForbidden, "INVITE_EXHAUSTED", "邀请码使用次数已用完")
+			return nil, apiErr(
+				http.StatusForbidden,
+				"INVITE_EXHAUSTED",
+				msgInviteExhausted,
+			)
 		}
 
 		inviteRow = &row
@@ -551,7 +578,11 @@ func (s *Service) Register(req RegisterRequest) (*AuthResponse, error) {
 			}
 
 			if res.RowsAffected == 0 {
-				return apiErr(http.StatusForbidden, "INVITE_EXHAUSTED", "邀请码使用次数已用完")
+				return apiErr(
+					http.StatusForbidden,
+					"INVITE_EXHAUSTED",
+					msgInviteExhausted,
+				)
 			}
 		}
 
@@ -567,16 +598,30 @@ func (s *Service) Register(req RegisterRequest) (*AuthResponse, error) {
 func (s *Service) Login(req LoginRequest) (*AuthResponse, error) {
 	username := strings.ToLower(strings.TrimSpace(req.Username))
 	if username == "" || req.Password == "" {
-		return nil, apiErr(http.StatusBadRequest, "INVALID_CREDENTIALS", "请输入用户名和密码")
+		return nil, apiErr(
+			http.StatusBadRequest,
+			"INVALID_CREDENTIALS",
+			msgCredentialsRequired,
+		)
 	}
 
 	var acc Account
-	if err := s.db.Where("username = ?", username).First(&acc).Error; err != nil {
-		return nil, apiErr(http.StatusUnauthorized, "INVALID_CREDENTIALS", "用户名或密码错误")
+
+	err := s.db.Where("username = ?", username).First(&acc).Error
+	if err != nil {
+		return nil, apiErr(
+			http.StatusUnauthorized,
+			"INVALID_CREDENTIALS",
+			msgWrongCredentials,
+		)
 	}
 
 	if !verifySecret(acc.PasswordHash, req.Password) {
-		return nil, apiErr(http.StatusUnauthorized, "INVALID_CREDENTIALS", "用户名或密码错误")
+		return nil, apiErr(
+			http.StatusUnauthorized,
+			"INVALID_CREDENTIALS",
+			msgWrongCredentials,
+		)
 	}
 
 	return s.issueAuthResponse(&acc)
@@ -587,13 +632,19 @@ func (s *Service) Login(req LoginRequest) (*AuthResponse, error) {
 func (s *Service) ResetPassword(username string) (*ResetPasswordResponse, error) {
 	normalized := strings.ToLower(strings.TrimSpace(username))
 	if normalized == "" {
-		return nil, apiErr(http.StatusBadRequest, "INVALID_USERNAME", "请输入用户名")
+		return nil, apiErr(http.StatusBadRequest, "INVALID_USERNAME", msgUsernameRequired)
 	}
 
 	var acc Account
-	if err := s.db.Where("username = ?", normalized).First(&acc).Error; err != nil {
+
+	err := s.db.Where("username = ?", normalized).First(&acc).Error
+	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, apiErr(http.StatusNotFound, "ACCOUNT_NOT_FOUND", "账号不存在")
+			return nil, apiErr(
+				http.StatusNotFound,
+				"ACCOUNT_NOT_FOUND",
+				msgAccountMissing,
+			)
 		}
 
 		return nil, err
@@ -613,11 +664,12 @@ func (s *Service) ResetPassword(username string) (*ResetPasswordResponse, error)
 	acc.MustChangePassword = true
 	acc.TokenVersion++
 
-	if err := s.db.Model(&Account{}).Where("id = ?", acc.ID).Updates(map[string]any{
+	err = s.db.Model(&Account{}).Where("id = ?", acc.ID).Updates(map[string]any{
 		"password_hash":        acc.PasswordHash,
 		"must_change_password": true,
 		"token_version":        acc.TokenVersion,
-	}).Error; err != nil {
+	}).Error
+	if err != nil {
 		return nil, err
 	}
 
@@ -632,21 +684,36 @@ func (s *Service) ResetPassword(username string) (*ResetPasswordResponse, error)
 // ChangePassword verifies the current password, updates the password hash,
 // clears the forced password-change flag, revokes older tokens, and returns a
 // fresh session token.
-func (s *Service) ChangePassword(acc *Account, req ChangePasswordRequest) (*AuthResponse, error) {
+func (s *Service) ChangePassword(
+	acc *Account,
+	req ChangePasswordRequest,
+) (*AuthResponse, error) {
 	if req.CurrentPassword == "" {
-		return nil, apiErr(http.StatusBadRequest, "INVALID_PASSWORD", "请输入当前密码")
+		return nil, apiErr(
+			http.StatusBadRequest,
+			"INVALID_PASSWORD",
+			msgCurrentPasswordRequired,
+		)
 	}
 
 	if len(req.NewPassword) < 6 || len(req.NewPassword) > 128 {
-		return nil, apiErr(http.StatusBadRequest, "INVALID_PASSWORD", "新密码长度需在 6-128 位之间")
+		return nil, apiErr(
+			http.StatusBadRequest,
+			"INVALID_PASSWORD",
+			msgNewPasswordLength,
+		)
 	}
 
 	if !verifySecret(acc.PasswordHash, req.CurrentPassword) {
-		return nil, apiErr(http.StatusUnauthorized, "INVALID_CREDENTIALS", "当前密码不正确")
+		return nil, apiErr(
+			http.StatusUnauthorized,
+			"INVALID_CREDENTIALS",
+			msgCurrentPasswordWrong,
+		)
 	}
 
 	if req.NewPassword == req.CurrentPassword {
-		return nil, apiErr(http.StatusBadRequest, "SAME_PASSWORD", "新密码不能与当前密码相同")
+		return nil, apiErr(http.StatusBadRequest, "SAME_PASSWORD", msgPasswordUnchanged)
 	}
 
 	passHash, err := hashSecret(req.NewPassword)
@@ -658,11 +725,12 @@ func (s *Service) ChangePassword(acc *Account, req ChangePasswordRequest) (*Auth
 	acc.MustChangePassword = false
 	acc.TokenVersion++
 
-	if err := s.db.Model(&Account{}).Where("id = ?", acc.ID).Updates(map[string]any{
+	err = s.db.Model(&Account{}).Where("id = ?", acc.ID).Updates(map[string]any{
 		"password_hash":        acc.PasswordHash,
 		"must_change_password": false,
 		"token_version":        acc.TokenVersion,
-	}).Error; err != nil {
+	}).Error
+	if err != nil {
 		return nil, err
 	}
 
@@ -671,14 +739,16 @@ func (s *Service) ChangePassword(acc *Account, req ChangePasswordRequest) (*Auth
 
 // BindExistingHeadscaleUser lets an administrator attach a SyRemote login
 // account to an already-existing Headscale User (preserving existing devices).
-func (s *Service) BindExistingHeadscaleUser(req BindAccountRequest) (*AccountInfo, error) {
+func (s *Service) BindExistingHeadscaleUser(
+	req BindAccountRequest,
+) (*AccountInfo, error) {
 	username := strings.ToLower(strings.TrimSpace(req.Username))
 	if !usernamePattern.MatchString(username) {
-		return nil, apiErr(http.StatusBadRequest, "INVALID_USERNAME", "无效的用户名格式")
+		return nil, apiErr(http.StatusBadRequest, "INVALID_USERNAME", msgInvalidUsername)
 	}
 
 	if len(req.Password) < 6 || len(req.Password) > 128 {
-		return nil, apiErr(http.StatusBadRequest, "INVALID_PASSWORD", "密码长度需在 6-128 位之间")
+		return nil, apiErr(http.StatusBadRequest, "INVALID_PASSWORD", msgPasswordLength)
 	}
 
 	hsName := strings.TrimSpace(req.HeadscaleUserName)
@@ -688,7 +758,7 @@ func (s *Service) BindExistingHeadscaleUser(req BindAccountRequest) (*AccountInf
 
 	hsUser, err := s.backend.GetUserByName(hsName)
 	if err != nil || hsUser == nil {
-		return nil, apiErr(http.StatusNotFound, "USER_NOT_FOUND", "指定的 Headscale 用户不存在")
+		return nil, apiErr(http.StatusNotFound, "USER_NOT_FOUND", msgUserMissing)
 	}
 
 	passHash, err := hashSecret(req.Password)
@@ -711,6 +781,7 @@ func (s *Service) BindExistingHeadscaleUser(req BindAccountRequest) (*AccountInf
 	}
 
 	var acc Account
+
 	err = s.db.Where("headscale_user_id = ?", hsUser.ID).First(&acc).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		acc = Account{
@@ -721,8 +792,14 @@ func (s *Service) BindExistingHeadscaleUser(req BindAccountRequest) (*AccountInf
 			Plan:            plan,
 			IsAdmin:         req.IsAdmin,
 		}
-		if err := s.db.Create(&acc).Error; err != nil {
-			return nil, apiErr(http.StatusConflict, "ACCOUNT_EXISTS", "创建绑定账号失败: "+err.Error())
+
+		err := s.db.Create(&acc).Error
+		if err != nil {
+			return nil, apiErr(
+				http.StatusConflict,
+				"ACCOUNT_EXISTS",
+				msgBindFailed+err.Error(),
+			)
 		}
 	} else if err != nil {
 		return nil, err
@@ -733,7 +810,8 @@ func (s *Service) BindExistingHeadscaleUser(req BindAccountRequest) (*AccountInf
 		acc.Plan = plan
 		acc.IsAdmin = req.IsAdmin
 
-		if err := s.db.Save(&acc).Error; err != nil {
+		err := s.db.Save(&acc).Error
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -743,7 +821,10 @@ func (s *Service) BindExistingHeadscaleUser(req BindAccountRequest) (*AccountInf
 	return &info, nil
 }
 
-func (s *Service) CreateInviteCode(createdBy string, req CreateInviteCodeRequest) (*InviteCode, error) {
+func (s *Service) CreateInviteCode(
+	createdBy string,
+	req CreateInviteCodeRequest,
+) (*InviteCode, error) {
 	maxUses := req.MaxUses
 	if maxUses <= 0 {
 		maxUses = 1
@@ -768,7 +849,8 @@ func (s *Service) CreateInviteCode(createdBy string, req CreateInviteCodeRequest
 		ExpiresAt: exp,
 	}
 
-	if err := s.db.Create(&row).Error; err != nil {
+	err = s.db.Create(&row).Error
+	if err != nil {
 		return nil, err
 	}
 
@@ -848,13 +930,75 @@ func (s *Service) ListDevices(acc *Account) ([]DeviceInfo, error) {
 	assistMap := make(map[uint64]AssistDevice, len(nodeIDs))
 	if len(nodeIDs) > 0 {
 		var rows []AssistDevice
-		if err := s.db.Where("node_id IN ?", nodeIDs).Find(&rows).Error; err == nil {
+
+		err := s.db.Where("node_id IN ?", nodeIDs).Find(&rows).Error
+		if err == nil {
 			for _, r := range rows {
 				assistMap[r.NodeID] = r
 			}
 		}
 	}
 
+	bindingMap, skipBindNodeIDs, removing := s.directoryBindings(acc, nodeIDs)
+
+	out := make([]DeviceInfo, 0, nodes.Len())
+	for _, n := range nodes.All() {
+		nid := uint64(n.ID())
+
+		info := s.nodeToDeviceInfo(n, assistMap[nid])
+		if !n.IsTagged() {
+			if removing[nid] {
+				// A tombstone is not an active identity. Return a delete-only
+				// precondition so a restart cannot strand a failed removal.
+				var prior DeviceNodeBinding
+
+				err := s.db.Where("node_id = ?", nid).
+					Order("generation DESC, id DESC").
+					First(&prior).
+					Error
+				if err == nil {
+					want := DeviceExpectation{
+						NodeKey:    prior.NodeKey,
+						DeviceID:   prior.DeviceID,
+						Generation: prior.Generation,
+					}
+					if s.checkBinding(acc, n, want, true) == nil {
+						info.PendingRemoval = &want
+					}
+				}
+			} else if b, ok := bindingMap[nid]; ok && !skipBindNodeIDs[nid] {
+				// D03/C04: Both stored and current NodeKey must be non-empty and match.
+				if !isBindingKeyValid(b.NodeKey, n.NodeKey().String()) {
+					skipBindNodeIDs[nid] = true
+				} else {
+					info.DeviceID = b.DeviceID
+					info.BindingGeneration = b.Generation
+				}
+			} else if !skipBindNodeIDs[nid] {
+				binding, err := s.ensureProductBinding(
+					acc,
+					n,
+					info.PartnerID,
+				)
+				if err == nil &&
+					binding != nil {
+					info.DeviceID = binding.DeviceID
+					info.BindingGeneration = binding.Generation
+				}
+			}
+		}
+
+		out = append(out, info)
+	}
+
+	return out, nil
+}
+
+// directoryBindings separates removed and unverified rows from new nodes.
+func (s *Service) directoryBindings(
+	acc *Account,
+	nodeIDs []uint64,
+) (map[uint64]DeviceNodeBinding, map[uint64]bool, map[uint64]bool) {
 	bindingMap := make(map[uint64]DeviceNodeBinding, len(nodeIDs))
 	skipBindNodeIDs := make(map[uint64]bool)
 	removing := make(map[uint64]bool)
@@ -862,13 +1006,18 @@ func (s *Service) ListDevices(acc *Account) ([]DeviceInfo, error) {
 	if len(nodeIDs) > 0 {
 		candidateProdIDs := make([]string, 0, len(nodeIDs))
 		for _, nid := range nodeIDs {
-			candidateProdIDs = append(candidateProdIDs, fmt.Sprintf("dev_%d_%d", acc.ID, nid))
+			candidateProdIDs = append(
+				candidateProdIDs,
+				fmt.Sprintf("dev_%d_%d", acc.ID, nid),
+			)
 		}
 
 		// A03: Pre-check removed tombstones so nodes deleted before first listing are never rebound.
 		var removedProds []ProductDevice
-		if err := s.db.Where("id IN ? AND removed_at IS NOT NULL", candidateProdIDs).
-			Find(&removedProds).Error; err != nil {
+
+		err := s.db.Where("id IN ? AND removed_at IS NOT NULL", candidateProdIDs).
+			Find(&removedProds).Error
+		if err != nil {
 			for _, nid := range nodeIDs {
 				skipBindNodeIDs[nid] = true
 			}
@@ -887,9 +1036,11 @@ func (s *Service) ListDevices(acc *Account) ([]DeviceInfo, error) {
 		}
 
 		var bindings []DeviceNodeBinding
-		if err := s.db.Where("node_id IN ? AND revoked_at IS NULL", nodeIDs).
+
+		err = s.db.Where("node_id IN ? AND revoked_at IS NULL", nodeIDs).
 			Order("generation DESC, id DESC").
-			Find(&bindings).Error; err != nil {
+			Find(&bindings).Error
+		if err != nil {
 			// A05: On query error, do not return unverified bindings or fall back to creating rows.
 			for _, nid := range nodeIDs {
 				skipBindNodeIDs[nid] = true
@@ -905,8 +1056,11 @@ func (s *Service) ListDevices(acc *Account) ([]DeviceInfo, error) {
 
 			if len(deviceIDs) > 0 {
 				var prods []ProductDevice
-				if err := s.db.Where("id IN ?", deviceIDs).Find(&prods).Error; err != nil {
+
+				err := s.db.Where("id IN ?", deviceIDs).Find(&prods).Error
+				if err != nil {
 					clear(bindingMap)
+
 					for _, nid := range nodeIDs {
 						skipBindNodeIDs[nid] = true
 					}
@@ -930,41 +1084,7 @@ func (s *Service) ListDevices(acc *Account) ([]DeviceInfo, error) {
 		}
 	}
 
-	out := make([]DeviceInfo, 0, nodes.Len())
-	for _, n := range nodes.All() {
-		nid := uint64(n.ID())
-		info := s.nodeToDeviceInfo(n, assistMap[nid])
-		if !n.IsTagged() {
-			if removing[nid] {
-				// A tombstone is not an active identity. Return a delete-only
-				// precondition so a restart cannot strand a failed removal.
-				var prior DeviceNodeBinding
-				if err := s.db.Where("node_id = ?", nid).Order("generation DESC, id DESC").First(&prior).Error; err == nil {
-					want := DeviceExpectation{NodeKey: prior.NodeKey, DeviceID: prior.DeviceID, Generation: prior.Generation}
-					if s.checkBinding(acc, n, want, true) == nil {
-						info.PendingRemoval = &want
-					}
-				}
-			} else if b, ok := bindingMap[nid]; ok && !skipBindNodeIDs[nid] {
-				// D03/C04: Both stored and current NodeKey must be non-empty and match.
-				if !isBindingKeyValid(b.NodeKey, n.NodeKey().String()) {
-					skipBindNodeIDs[nid] = true
-				} else {
-					info.DeviceID = b.DeviceID
-					info.BindingGeneration = b.Generation
-				}
-			} else if !skipBindNodeIDs[nid] {
-				if binding, err := s.ensureProductBinding(acc, n, info.PartnerID); err == nil && binding != nil {
-					info.DeviceID = binding.DeviceID
-					info.BindingGeneration = binding.Generation
-				}
-			}
-		}
-
-		out = append(out, info)
-	}
-
-	return out, nil
+	return bindingMap, skipBindNodeIDs, removing
 }
 
 // ensureProductBinding returns the active binding for a user-owned, non-tagged
@@ -982,15 +1102,19 @@ func (s *Service) ensureProductBinding(
 	nodeID := uint64(node.ID())
 
 	var result *DeviceNodeBinding
+
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		var existing DeviceNodeBinding
+
 		qErr := tx.Where("node_id = ? AND revoked_at IS NULL", nodeID).
 			Order("generation DESC, id DESC").
 			First(&existing).Error
 		if qErr == nil {
 			// A05: Verify the existing binding's ProductDevice still belongs to acc and is not removed.
 			var existingProd ProductDevice
-			if pErr := tx.First(&existingProd, "id = ?", existing.DeviceID).Error; pErr != nil {
+
+			pErr := tx.First(&existingProd, "id = ?", existing.DeviceID).Error
+			if pErr != nil {
 				if errors.Is(pErr, gorm.ErrRecordNotFound) {
 					return errBindingUnavailable
 				}
@@ -1017,6 +1141,7 @@ func (s *Service) ensureProductBinding(
 		}
 
 		now := s.now()
+
 		displayName := strings.TrimSpace(node.GivenName())
 		if displayName == "" {
 			displayName = strings.TrimSpace(node.Hostname())
@@ -1025,6 +1150,7 @@ func (s *Service) ensureProductBinding(
 		deviceID := fmt.Sprintf("dev_%d_%d", acc.ID, nodeID)
 
 		var prod ProductDevice
+
 		pErr := tx.First(&prod, "id = ?", deviceID).Error
 		if pErr == nil {
 			// G01/G09: Never re-bind a removed product device or hijack another account's device.
@@ -1040,7 +1166,9 @@ func (s *Service) ensureProductBinding(
 				CreatedAt:   now,
 				UpdatedAt:   now,
 			}
-			if err := tx.Create(&prod).Error; err != nil {
+
+			err := tx.Create(&prod).Error
+			if err != nil {
 				return err
 			}
 		} else {
@@ -1054,7 +1182,9 @@ func (s *Service) ensureProductBinding(
 			Generation: 1,
 			BoundAt:    now,
 		}
-		if err := tx.Create(&binding).Error; err != nil {
+
+		err := tx.Create(&binding).Error
+		if err != nil {
 			return err
 		}
 
@@ -1077,48 +1207,75 @@ type DeviceExpectation struct {
 }
 
 func bindingConflict() error {
-	return apiErr(http.StatusConflict, "DEVICE_CHANGED", "设备身份已变化或客户端缺少绑定信息，请更新并刷新设备列表")
+	return apiErr(http.StatusConflict, "DEVICE_CHANGED", msgBindingChanged)
 }
 
 // Caller holds lifecycle. A retry may address only the last removed binding,
 // never a new active binding for the same numeric node.
-func (s *Service) checkBinding(acc *Account, node types.NodeView, want DeviceExpectation, deleting bool) error {
-	if want.DeviceID == "" || want.Generation == 0 || !isBindingKeyValid(want.NodeKey, node.NodeKey().String()) {
+func (s *Service) checkBinding(
+	acc *Account,
+	node types.NodeView,
+	want DeviceExpectation,
+	deleting bool,
+) error {
+	if want.DeviceID == "" || want.Generation == 0 ||
+		!isBindingKeyValid(want.NodeKey, node.NodeKey().String()) {
 		return bindingConflict()
 	}
+
 	removing, err := s.isNodeRemoving(acc.ID, uint64(node.ID()))
 	if err != nil {
 		return err
 	}
+
 	if removing && !deleting {
 		return bindingConflict()
 	}
+
 	var b DeviceNodeBinding
-	err = s.db.Where("node_id = ?", node.ID()).Order("generation DESC, id DESC").First(&b).Error
+
+	err = s.db.Where("node_id = ?", node.ID()).
+		Order("generation DESC, id DESC").
+		First(&b).
+		Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return bindingConflict()
 	}
+
 	if err != nil {
 		return err
 	}
-	if b.DeviceID != want.DeviceID || b.Generation != want.Generation || !isBindingKeyValid(b.NodeKey, want.NodeKey) || (b.RevokedAt != nil) != removing {
+
+	if b.DeviceID != want.DeviceID || b.Generation != want.Generation ||
+		!isBindingKeyValid(b.NodeKey, want.NodeKey) ||
+		(b.RevokedAt != nil) != removing {
 		return bindingConflict()
 	}
+
 	var prod ProductDevice
+
 	err = s.db.Where("id = ? AND account_id = ?", b.DeviceID, acc.ID).First(&prod).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return bindingConflict()
 	}
+
 	if err != nil {
 		return err
 	}
+
 	if (prod.RemovedAt != nil) != removing {
 		return bindingConflict()
 	}
+
 	return nil
 }
 
-func (s *Service) RenameDevice(acc *Account, nodeID uint64, newName string, want DeviceExpectation) (*DeviceInfo, error) {
+func (s *Service) RenameDevice(
+	acc *Account,
+	nodeID uint64,
+	newName string,
+	want DeviceExpectation,
+) (*DeviceInfo, error) {
 	s.lifecycle.Lock()
 	defer s.lifecycle.Unlock()
 
@@ -1127,20 +1284,27 @@ func (s *Service) RenameDevice(acc *Account, nodeID uint64, newName string, want
 		return nil, err
 	}
 
-	if err = s.checkBinding(acc, node, want, false); err != nil {
+	err = s.checkBinding(acc, node, want, false)
+	if err != nil {
 		return nil, err
 	}
+
 	trimmed := strings.TrimSpace(newName)
 	if trimmed == "" {
-		return nil, apiErr(http.StatusBadRequest, "INVALID_NAME", "设备名称不能为空")
+		return nil, apiErr(http.StatusBadRequest, "INVALID_NAME", msgDeviceNameRequired)
 	}
 
 	updated, err := s.backend.RenameNode(node.ID(), trimmed)
 	if err != nil {
-		return nil, apiErr(http.StatusBadRequest, "RENAME_FAILED", "重命名失败: "+err.Error())
+		return nil, apiErr(
+			http.StatusBadRequest,
+			"RENAME_FAILED",
+			msgRenameFailed+err.Error(),
+		)
 	}
 
 	var assist AssistDevice
+
 	_ = s.db.Where("node_id = ?", uint64(updated.ID())).First(&assist).Error
 
 	info := s.nodeToDeviceInfo(updated, assist)
@@ -1148,20 +1312,34 @@ func (s *Service) RenameDevice(acc *Account, nodeID uint64, newName string, want
 	return &info, nil
 }
 
-func (s *Service) DeleteDevice(acc *Account, nodeID uint64, want DeviceExpectation) error {
+func (s *Service) DeleteDevice(
+	acc *Account,
+	nodeID uint64,
+	want DeviceExpectation,
+) error {
 	s.lifecycle.Lock()
 	defer s.lifecycle.Unlock()
+
 	return s.removeNodeLocked(acc, nodeID, &want)
 }
 
 // Internal cleanup also supports nodes that have never been listed.
-func (s *Service) removeNodeLocked(acc *Account, nodeID uint64, want *DeviceExpectation) error {
+func (s *Service) removeNodeLocked(
+	acc *Account,
+	nodeID uint64,
+	want *DeviceExpectation,
+) error {
 	node, err := s.resolveOwnedNode(acc, nodeID, "")
 	if err != nil {
 		// A04: Even if the node is already gone on retry, ensure any previously
 		// persisted revocations are synced into the in-memory grant cache and policy.
-		if apiErrVal, ok := errors.AsType[*APIError](err); ok && apiErrVal.Code == "NODE_NOT_FOUND" {
-			if syncErr := s.reloadActiveGrants(); syncErr == nil {
+		apiErrVal, ok := errors.AsType[*APIError](
+			err,
+		)
+		if ok &&
+			apiErrVal.Code == "NODE_NOT_FOUND" {
+			syncErr := s.reloadActiveGrants()
+			if syncErr == nil {
 				s.backend.RefreshAssistPolicy()
 			}
 		}
@@ -1170,7 +1348,8 @@ func (s *Service) removeNodeLocked(acc *Account, nodeID uint64, want *DeviceExpe
 	}
 
 	if want != nil {
-		if err = s.checkBinding(acc, node, *want, true); err != nil {
+		err = s.checkBinding(acc, node, *want, true)
+		if err != nil {
 			return err
 		}
 	}
@@ -1185,14 +1364,17 @@ func (s *Service) removeNodeLocked(acc *Account, nodeID uint64, want *DeviceExpe
 			return fmt.Errorf("revoking device assist grants: %w", res.Error)
 		}
 
-		if err := tx.Where("node_id = ?", nodeID).Delete(&AssistDevice{}).Error; err != nil {
+		err := tx.Where("node_id = ?", nodeID).Delete(&AssistDevice{}).Error
+		if err != nil {
 			return fmt.Errorf("deleting device assist record: %w", err)
 		}
 
 		// Locate product device rows via active bindings first (A03).
 		var activeBindings []DeviceNodeBinding
-		if err := tx.Where("node_id = ? AND revoked_at IS NULL", nodeID).
-			Find(&activeBindings).Error; err != nil {
+
+		err = tx.Where("node_id = ? AND revoked_at IS NULL", nodeID).
+			Find(&activeBindings).Error
+		if err != nil {
 			return fmt.Errorf("loading active bindings for delete: %w", err)
 		}
 
@@ -1201,16 +1383,18 @@ func (s *Service) removeNodeLocked(acc *Account, nodeID uint64, want *DeviceExpe
 			prodIDs = append(prodIDs, b.DeviceID)
 		}
 
-		if err := tx.Model(&DeviceNodeBinding{}).
+		err = tx.Model(&DeviceNodeBinding{}).
 			Where("node_id = ? AND revoked_at IS NULL", nodeID).
-			Update("revoked_at", now).Error; err != nil {
+			Update("revoked_at", now).Error
+		if err != nil {
 			return fmt.Errorf("revoking device node binding: %w", err)
 		}
 
 		if len(prodIDs) > 0 {
-			if err := tx.Model(&ProductDevice{}).
+			err := tx.Model(&ProductDevice{}).
 				Where("id IN ? AND account_id = ? AND removed_at IS NULL", prodIDs, acc.ID).
-				Update("removed_at", now).Error; err != nil {
+				Update("removed_at", now).Error
+			if err != nil {
 				return fmt.Errorf("marking bound product device removed: %w", err)
 			}
 		}
@@ -1220,6 +1404,7 @@ func (s *Service) removeNodeLocked(acc *Account, nodeID uint64, want *DeviceExpe
 		fallbackID := fmt.Sprintf("dev_%d_%d", acc.ID, nodeID)
 
 		var prod ProductDevice
+
 		pErr := tx.First(&prod, "id = ?", fallbackID).Error
 		if errors.Is(pErr, gorm.ErrRecordNotFound) {
 			prod = ProductDevice{
@@ -1230,15 +1415,18 @@ func (s *Service) removeNodeLocked(acc *Account, nodeID uint64, want *DeviceExpe
 				CreatedAt:   now,
 				UpdatedAt:   now,
 			}
-			if err := tx.Create(&prod).Error; err != nil {
+
+			err := tx.Create(&prod).Error
+			if err != nil {
 				return fmt.Errorf("creating removed tombstone: %w", err)
 			}
 		} else if pErr != nil {
 			return fmt.Errorf("checking product device tombstone: %w", pErr)
 		} else if prod.AccountID == acc.ID && prod.RemovedAt == nil {
-			if err := tx.Model(&ProductDevice{}).
+			err := tx.Model(&ProductDevice{}).
 				Where("id = ?", fallbackID).
-				Update("removed_at", now).Error; err != nil {
+				Update("removed_at", now).Error
+			if err != nil {
 				return fmt.Errorf("marking product device removed: %w", err)
 			}
 		}
@@ -1251,13 +1439,15 @@ func (s *Service) removeNodeLocked(acc *Account, nodeID uint64, want *DeviceExpe
 
 	// A04: Reload active grants BEFORE refreshing policy or deleting the backend node.
 	// Never publish a stale grant snapshot or delete the node before cache reload succeeds.
-	if err := s.reloadActiveGrants(); err != nil {
+	err = s.reloadActiveGrants()
+	if err != nil {
 		return fmt.Errorf("reloading active grants after delete: %w", err)
 	}
 
 	s.backend.RefreshAssistPolicy()
 
-	if err := s.backend.DeleteNode(node); err != nil {
+	err = s.backend.DeleteNode(node)
+	if err != nil {
 		return fmt.Errorf("deleting device: %w", err)
 	}
 
@@ -1273,7 +1463,11 @@ func isBindingKeyValid(storedKey, curKey string) bool {
 	return s != "" && c != "" && strings.EqualFold(s, c)
 }
 
-func (s *Service) GetAssistSelf(acc *Account, nodeID uint64, nodeKey string) (*AssistSelfResponse, error) {
+func (s *Service) GetAssistSelf(
+	acc *Account,
+	nodeID uint64,
+	nodeKey string,
+) (*AssistSelfResponse, error) {
 	s.lifecycle.Lock()
 	defer s.lifecycle.Unlock()
 
@@ -1308,9 +1502,11 @@ func (s *Service) requireActive(accountID uint, nodeID uint64) error {
 	if err != nil {
 		return err
 	}
+
 	if removing {
-		return apiErr(http.StatusConflict, "DEVICE_REMOVING", "设备正在移除，请完成移除后再操作")
+		return apiErr(http.StatusConflict, "DEVICE_REMOVING", msgDeviceRemoving)
 	}
+
 	return nil
 }
 
@@ -1321,6 +1517,7 @@ func (s *Service) isNodeRemoving(accountID uint, nodeID uint64) (bool, error) {
 
 	if accountID > 0 {
 		var count int64
+
 		err := s.db.Model(&ProductDevice{}).
 			Where("id = ? AND removed_at IS NOT NULL", fmt.Sprintf("dev_%d_%d", accountID, nodeID)).
 			Count(&count).Error
@@ -1336,7 +1533,10 @@ func (s *Service) isNodeRemoving(accountID uint, nodeID uint64) (bool, error) {
 	return false, nil
 }
 
-func (s *Service) UpdateAssistConfig(acc *Account, req AssistConfigRequest) (*AssistSelfResponse, error) {
+func (s *Service) UpdateAssistConfig(
+	acc *Account,
+	req AssistConfigRequest,
+) (*AssistSelfResponse, error) {
 	s.lifecycle.Lock()
 	defer s.lifecycle.Unlock()
 
@@ -1349,9 +1549,11 @@ func (s *Service) UpdateAssistConfig(acc *Account, req AssistConfigRequest) (*As
 	if err != nil {
 		return nil, err
 	}
+
 	if req.ExpectedRevision != nil && *req.ExpectedRevision != dev.Revision {
-		return nil, apiErr(http.StatusConflict, "ASSIST_CHANGED", "协助设置已更新，请刷新后重试")
+		return nil, apiErr(http.StatusConflict, "ASSIST_CHANGED", msgSettingsChanged)
 	}
+
 	dev.Revision++
 
 	needsPolicySync := false
@@ -1374,21 +1576,24 @@ func (s *Service) UpdateAssistConfig(acc *Account, req AssistConfigRequest) (*As
 				return nil, err
 			}
 
-			if err := s.setDeviceCode(dev, newCode, false); err != nil {
+			err = s.setDeviceCode(dev, newCode, false)
+			if err != nil {
 				return nil, err
 			}
 
 			plainCode = newCode
 		} else {
-			if len(custom) < 6 || len(custom) > 16 || strings.ContainsAny(custom, " \t\r\n") {
+			if len(custom) < 6 || len(custom) > 16 ||
+				strings.ContainsAny(custom, " \t\r\n") {
 				return nil, apiErr(
 					http.StatusBadRequest,
 					"INVALID_CUSTOM_CODE",
-					"自定义验证码需为 6-16 位非空白字符",
+					msgCodeRules,
 				)
 			}
 
-			if err := s.setDeviceCode(dev, custom, true); err != nil {
+			err := s.setDeviceCode(dev, custom, true)
+			if err != nil {
 				return nil, err
 			}
 
@@ -1400,7 +1605,8 @@ func (s *Service) UpdateAssistConfig(acc *Account, req AssistConfigRequest) (*As
 			return nil, err
 		}
 
-		if err := s.setDeviceCode(dev, newCode, false); err != nil {
+		err = s.setDeviceCode(dev, newCode, false)
+		if err != nil {
 			return nil, err
 		}
 
@@ -1427,7 +1633,8 @@ func (s *Service) UpdateAssistConfig(acc *Account, req AssistConfigRequest) (*As
 	}
 
 	if needsPolicySync {
-		if err := s.reloadActiveGrants(); err != nil {
+		err := s.reloadActiveGrants()
+		if err != nil {
 			return nil, fmt.Errorf("reloading active grants after disable: %w", err)
 		}
 
@@ -1450,66 +1657,102 @@ func (s *Service) UpdateAssistConfig(acc *Account, req AssistConfigRequest) (*As
 	}, nil
 }
 
-func (s *Service) ConnectAssist(acc *Account, req AssistConnectRequest) (*AssistConnectResponse, error) {
+func assistCredentials(req AssistConnectRequest) (string, string, error) {
+	partnerID := normalizePartnerID(req.PartnerID)
+	if !partnerIDPattern.MatchString(partnerID) {
+		return "", "", apiErr(
+			http.StatusBadRequest,
+			"INVALID_PARTNER_ID",
+			msgPartnerIDRules,
+		)
+	}
+
+	code := strings.TrimSpace(req.Code)
+	if code == "" {
+		return "", "", apiErr(http.StatusBadRequest, "EMPTY_CODE", msgCodeRequired)
+	}
+
+	return partnerID, code, nil
+}
+
+func (s *Service) ConnectAssist(
+	acc *Account,
+	req AssistConnectRequest,
+) (*AssistConnectResponse, error) {
 	helperNode, err := s.resolveOwnedNode(acc, req.HelperNodeID, req.HelperNodeKey)
 	if err != nil {
 		return nil, err
 	}
 
-	partnerID := normalizePartnerID(req.PartnerID)
-	if !partnerIDPattern.MatchString(partnerID) {
-		return nil, apiErr(http.StatusBadRequest, "INVALID_PARTNER_ID", "伙伴 ID 应为 9 位数字")
-	}
-
-	code := strings.TrimSpace(req.Code)
-	if code == "" {
-		return nil, apiErr(http.StatusBadRequest, "EMPTY_CODE", "请输入设备验证码")
+	partnerID, code, err := assistCredentials(req)
+	if err != nil {
+		return nil, err
 	}
 
 	var targetDev AssistDevice
-	if err := s.db.Where("partner_id = ?", partnerID).First(&targetDev).Error; err != nil {
+
+	err = s.db.Where("partner_id = ?", partnerID).
+		First(&targetDev).
+		Error
+	if err != nil {
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, err
 		}
-		return nil, apiErr(http.StatusNotFound, "PARTNER_NOT_FOUND", "未找到该伙伴 ID 对应的设备")
+
+		return nil, apiErr(http.StatusNotFound, "PARTNER_NOT_FOUND", msgPartnerMissing)
 	}
 
 	if targetDev.LockedUntil != nil && targetDev.LockedUntil.After(s.now()) {
-		return nil, apiErr(http.StatusTooManyRequests, "CODE_LOCKED", "验证码错误次数过多，请稍后再试")
+		return nil, apiErr(http.StatusTooManyRequests, "CODE_LOCKED", msgLocked)
 	}
 
 	// Verify the expensive secret outside the write lock. Re-read all mutable
 	// state after acquiring it, including the code hash and current ownership.
 	verified := verifySecret(targetDev.CodeHash, code)
 	original := targetDev
+
 	s.lifecycle.Lock()
 	defer s.lifecycle.Unlock()
-	helperNode, err = s.resolveOwnedNode(acc, uint64(helperNode.ID()), helperNode.NodeKey().String())
+
+	helperNode, err = s.resolveOwnedNode(
+		acc,
+		uint64(helperNode.ID()),
+		helperNode.NodeKey().String(),
+	)
 	if err != nil {
 		return nil, err
 	}
-	if err = s.requireActive(acc.ID, uint64(helperNode.ID())); err != nil {
+
+	err = s.requireActive(acc.ID, uint64(helperNode.ID()))
+	if err != nil {
 		return nil, err
 	}
+
 	targetDev = AssistDevice{}
-	err = s.db.Where("node_id = ? AND partner_id = ?", original.NodeID, partnerID).First(&targetDev).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && targetDev.CodeHash != original.CodeHash) {
-		return nil, apiErr(http.StatusConflict, "ASSIST_CHANGED", "目标设备或验证码已变化，请重新确认")
+
+	err = s.db.Where("node_id = ? AND partner_id = ?", original.NodeID, partnerID).
+		First(&targetDev).
+		Error
+	if errors.Is(err, gorm.ErrRecordNotFound) ||
+		(err == nil && targetDev.CodeHash != original.CodeHash) {
+		return nil, apiErr(http.StatusConflict, "ASSIST_CHANGED", msgTargetChanged)
 	}
+
 	if err != nil {
 		return nil, err
 	}
+
 	if targetDev.NodeID == uint64(helperNode.ID()) {
-		return nil, apiErr(http.StatusBadRequest, "SELF_CONNECT", "不能对自己发起远程协助")
+		return nil, apiErr(http.StatusBadRequest, "SELF_CONNECT", msgSelfConnect)
 	}
 
 	if !targetDev.AssistEnabled {
-		return nil, apiErr(http.StatusForbidden, "ASSIST_DISABLED", "对方设备未开启“允许他人远程协助”")
+		return nil, apiErr(http.StatusForbidden, "ASSIST_DISABLED", msgAssistDisabled)
 	}
 
 	targetNode, ok := s.backend.GetNodeByID(types.NodeID(targetDev.NodeID))
 	if !ok || !targetNode.Valid() {
-		return nil, apiErr(http.StatusNotFound, "TARGET_OFFLINE", "目标设备已离线或不存在")
+		return nil, apiErr(http.StatusNotFound, "TARGET_OFFLINE", msgTargetMissing)
 	}
 
 	targetUID := uint(0)
@@ -1520,60 +1763,40 @@ func (s *Service) ConnectAssist(acc *Account, req AssistConnectRequest) (*Assist
 	if targetUID == 0 || targetNode.IsTagged() {
 		return nil, bindingConflict()
 	}
+
 	var targetAcc Account
+
 	err = s.db.Where("headscale_user_id = ?", targetUID).First(&targetAcc).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, bindingConflict()
 	}
+
 	if err != nil {
 		return nil, err
 	}
-	if err = s.requireActive(targetAcc.ID, uint64(targetNode.ID())); err != nil {
+
+	err = s.requireActive(targetAcc.ID, uint64(targetNode.ID()))
+	if err != nil {
 		return nil, err
 	}
 
 	now := s.now()
-	if targetDev.LockedUntil != nil && targetDev.LockedUntil.After(now) {
-		return nil, apiErr(
-			http.StatusTooManyRequests,
-			"CODE_LOCKED",
-			"验证码错误次数过多，请 2 分钟后再试",
-		)
-	}
 
-	if !verified {
-		targetDev.FailedAttempts++
-		if targetDev.FailedAttempts >= maxAssistFailures {
-			lockUntil := now.Add(assistLockoutDuration)
-			targetDev.LockedUntil = &lockUntil
-			targetDev.FailedAttempts = 0
-		}
-		targetDev.UpdatedAt = now
-		if err = s.db.Save(&targetDev).Error; err != nil {
-			return nil, err
-		}
-
-		return nil, apiErr(http.StatusUnauthorized, "INVALID_CODE", "验证码错误，请重新输入")
-	}
-
-	// Reset failure counter on valid code.
-	if targetDev.FailedAttempts > 0 || targetDev.LockedUntil != nil {
-		targetDev.FailedAttempts = 0
-		targetDev.LockedUntil = nil
-		targetDev.UpdatedAt = now
-		if err = s.db.Save(&targetDev).Error; err != nil {
-			return nil, err
-		}
+	err = s.recordAssistAttempt(&targetDev, verified, now)
+	if err != nil {
+		return nil, err
 	}
 
 	expiresAt := now.Add(s.opts.AssistGrantTTL)
 
 	// A retry must not extend the original expiry or reuse a different owner’s grant.
 	var grant AssistGrant
+
 	err = s.db.Where(
 		"helper_user_id = ? AND target_user_id = ? AND helper_node_id = ? AND "+
 			"target_node_id = ? AND revoked_at IS NULL AND expires_at > ?",
-		acc.HeadscaleUserID, targetUID,
+		acc.HeadscaleUserID,
+		targetUID,
 		uint64(helperNode.ID()),
 		uint64(targetNode.ID()),
 		now,
@@ -1587,7 +1810,9 @@ func (s *Service) ConnectAssist(acc *Account, req AssistConnectRequest) (*Assist
 			TargetUserID: targetUID,
 			ExpiresAt:    expiresAt,
 		}
-		if err := s.db.Create(&grant).Error; err != nil {
+
+		err := s.db.Create(&grant).Error
+		if err != nil {
 			return nil, fmt.Errorf("creating assist grant: %w", err)
 		}
 	} else if err != nil {
@@ -1595,13 +1820,15 @@ func (s *Service) ConnectAssist(acc *Account, req AssistConnectRequest) (*Assist
 	}
 	// G07: Reuse existing valid grant without silently extending ExpiresAt.
 
-	if err := s.reloadActiveGrants(); err != nil {
+	err = s.reloadActiveGrants()
+	if err != nil {
 		return nil, err
 	}
 
 	s.backend.RefreshAssistPolicy()
 
 	dnsName := s.nodeDNSName(targetNode)
+
 	urls := make([]string, 0, 2)
 	if dnsName != "" {
 		urls = append(urls, "https://"+dnsName, "https://"+dnsName+":7443")
@@ -1627,7 +1854,58 @@ func (s *Service) ConnectAssist(acc *Account, req AssistConnectRequest) (*Assist
 	}, nil
 }
 
-func (s *Service) ListAssistGrants(acc *Account, nodeID uint64, nodeKey string) ([]AssistGrantInfo, error) {
+// The lifecycle lock protects the counter and the grant decision together.
+func (s *Service) recordAssistAttempt(
+	targetDev *AssistDevice,
+	verified bool,
+	now time.Time,
+) error {
+	if targetDev.LockedUntil != nil && targetDev.LockedUntil.After(now) {
+		return apiErr(
+			http.StatusTooManyRequests,
+			"CODE_LOCKED",
+			msgLockedWait,
+		)
+	}
+
+	if !verified {
+		targetDev.FailedAttempts++
+		if targetDev.FailedAttempts >= maxAssistFailures {
+			lockUntil := now.Add(assistLockoutDuration)
+			targetDev.LockedUntil = &lockUntil
+			targetDev.FailedAttempts = 0
+		}
+
+		targetDev.UpdatedAt = now
+
+		err := s.db.Save(targetDev).Error
+		if err != nil {
+			return err
+		}
+
+		return apiErr(http.StatusUnauthorized, "INVALID_CODE", msgWrongCode)
+	}
+
+	// Reset failure counter on valid code.
+	if targetDev.FailedAttempts > 0 || targetDev.LockedUntil != nil {
+		targetDev.FailedAttempts = 0
+		targetDev.LockedUntil = nil
+		targetDev.UpdatedAt = now
+
+		err := s.db.Save(targetDev).Error
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func (s *Service) ListAssistGrants(
+	acc *Account,
+	nodeID uint64,
+	nodeKey string,
+) ([]AssistGrantInfo, error) {
 	if nodeID > 0 || strings.TrimSpace(nodeKey) != "" {
 		node, err := s.resolveOwnedNode(acc, nodeID, nodeKey)
 		if err != nil {
@@ -1645,22 +1923,26 @@ func (s *Service) RevokeAssistGrant(acc *Account, grantID uint64) error {
 	defer s.lifecycle.Unlock()
 
 	var grant AssistGrant
-	if err := s.db.First(&grant, grantID).Error; err != nil {
+
+	err := s.db.First(&grant, grantID).Error
+	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return apiErr(http.StatusNotFound, "GRANT_NOT_FOUND", "协助连接不存在或已结束")
+			return apiErr(http.StatusNotFound, "GRANT_NOT_FOUND", msgGrantGone)
 		}
 
 		return err
 	}
 
-	if grant.HelperUserID != acc.HeadscaleUserID && grant.TargetUserID != acc.HeadscaleUserID {
-		return apiErr(http.StatusForbidden, "FORBIDDEN", "无权断开该协助连接")
+	if grant.HelperUserID != acc.HeadscaleUserID &&
+		grant.TargetUserID != acc.HeadscaleUserID {
+		return apiErr(http.StatusForbidden, "FORBIDDEN", msgGrantForbidden)
 	}
 
 	if grant.RevokedAt != nil {
 		// Idempotent retry: ensure in-memory grant cache and network policy are synced
 		// even if a previous revoke persisted to DB before failing to refresh policy.
-		if err := s.reloadActiveGrants(); err != nil {
+		err := s.reloadActiveGrants()
+		if err != nil {
 			return err
 		}
 
@@ -1670,12 +1952,16 @@ func (s *Service) RevokeAssistGrant(acc *Account, grantID uint64) error {
 	}
 
 	now := s.now()
+
 	grant.RevokedAt = &now
-	if err := s.db.Save(&grant).Error; err != nil {
+
+	err = s.db.Save(&grant).Error
+	if err != nil {
 		return err
 	}
 
-	if err := s.reloadActiveGrants(); err != nil {
+	err = s.reloadActiveGrants()
+	if err != nil {
 		return err
 	}
 
@@ -1698,6 +1984,7 @@ func (s *Service) resolveOwnedNode(
 		if n.IsTagged() || (nodeID > 0 && uint64(n.ID()) != nodeID) {
 			continue
 		}
+
 		if nodeID > 0 && trimmedKey == "" {
 			return n, nil
 		}
@@ -1712,17 +1999,23 @@ func (s *Service) resolveOwnedNode(
 	return types.NodeView{}, apiErr(
 		http.StatusNotFound,
 		"NODE_NOT_FOUND",
-		"未在当前账号下找到该设备，请先完成入网",
+		msgNodeMissing,
 	)
 }
 
 // Caller holds lifecycle. Even reading self can allocate a code or replace a legacy row.
-func (s *Service) assistForActiveNode(accountID uint, nodeID uint64) (*AssistDevice, string, error) {
-	if err := s.requireActive(accountID, nodeID); err != nil {
+func (s *Service) assistForActiveNode(
+	accountID uint,
+	nodeID uint64,
+) (*AssistDevice, string, error) {
+	err := s.requireActive(accountID, nodeID)
+	if err != nil {
 		return nil, "", err
 	}
+
 	var dev AssistDevice
-	err := s.db.Where("node_id = ?", nodeID).First(&dev).Error
+
+	err = s.db.Where("node_id = ?", nodeID).First(&dev).Error
 	if err == nil {
 		plain, decErr := s.codec.decryptCode(dev.CodeEncrypted)
 		if decErr == nil && plain != "" {
@@ -1735,12 +2028,15 @@ func (s *Service) assistForActiveNode(accountID uint, nodeID uint64) (*AssistDev
 			return nil, "", genErr
 		}
 
-		if err := s.setDeviceCode(&dev, newCode, false); err != nil {
+		err := s.setDeviceCode(&dev, newCode, false)
+		if err != nil {
 			return nil, "", err
 		}
 
 		dev.UpdatedAt = s.now()
-		if err := s.db.Save(&dev).Error; err != nil {
+
+		err = s.db.Save(&dev).Error
+		if err != nil {
 			return nil, "", err
 		}
 
@@ -1767,14 +2063,19 @@ func (s *Service) assistForActiveNode(accountID uint, nodeID uint64) (*AssistDev
 		AssistEnabled: false,
 		UpdatedAt:     s.now(),
 	}
-	if err := s.setDeviceCode(&dev, code, false); err != nil {
+
+	err = s.setDeviceCode(&dev, code, false)
+	if err != nil {
 		return nil, "", err
 	}
 
-	if err := s.db.Create(&dev).Error; err != nil {
+	err = s.db.Create(&dev).Error
+	if err != nil {
 		// Handle concurrent creation gracefully by re-reading.
 		var existing AssistDevice
-		if rErr := s.db.Where("node_id = ?", nodeID).First(&existing).Error; rErr == nil {
+
+		rErr := s.db.Where("node_id = ?", nodeID).First(&existing).Error
+		if rErr == nil {
 			plain, _ := s.codec.decryptCode(existing.CodeEncrypted)
 
 			return &existing, plain, nil
@@ -1814,7 +2115,12 @@ func (s *Service) allocateUniquePartnerID() (string, error) {
 		}
 
 		var count int64
-		if err := s.db.Model(&AssistDevice{}).Where("partner_id = ?", candidate).Count(&count).Error; err != nil {
+
+		err = s.db.Model(&AssistDevice{}).
+			Where("partner_id = ?", candidate).
+			Count(&count).
+			Error
+		if err != nil {
 			return "", err
 		}
 
@@ -1826,18 +2132,31 @@ func (s *Service) allocateUniquePartnerID() (string, error) {
 	return "", errPartnerIDExhausted
 }
 
-func (s *Service) listGrantsForAccountNode(acc *Account, filterNodeID uint64) ([]AssistGrantInfo, error) {
+func (s *Service) listGrantsForAccountNode(
+	acc *Account,
+	filterNodeID uint64,
+) ([]AssistGrantInfo, error) {
 	now := s.now()
 
 	q := s.db.Where("revoked_at IS NULL AND expires_at > ?", now)
 	if filterNodeID > 0 {
-		q = q.Where("(helper_node_id = ? OR target_node_id = ?)", filterNodeID, filterNodeID)
+		q = q.Where(
+			"(helper_node_id = ? OR target_node_id = ?)",
+			filterNodeID,
+			filterNodeID,
+		)
 	} else {
-		q = q.Where("(helper_user_id = ? OR target_user_id = ?)", acc.HeadscaleUserID, acc.HeadscaleUserID)
+		q = q.Where(
+			"(helper_user_id = ? OR target_user_id = ?)",
+			acc.HeadscaleUserID,
+			acc.HeadscaleUserID,
+		)
 	}
 
 	var rows []AssistGrant
-	if err := q.Order("created_at DESC").Find(&rows).Error; err != nil {
+
+	err := q.Order("created_at DESC").Find(&rows).Error
+	if err != nil {
 		return nil, err
 	}
 
@@ -1856,14 +2175,19 @@ func (s *Service) listGrantsForAccountNode(acc *Account, filterNodeID uint64) ([
 			peerNodeID = g.HelperNodeID
 		}
 
-		peerName := "设备 #" + strconv.FormatUint(peerNodeID, 10)
+		peerName := msgDevicePrefix + strconv.FormatUint(peerNodeID, 10)
 		peerUsername := ""
 		peerDNS := ""
-		if peerNode, ok := s.backend.GetNodeByID(types.NodeID(peerNodeID)); ok && peerNode.Valid() {
+
+		if peerNode, ok := s.backend.GetNodeByID(
+			types.NodeID(peerNodeID),
+		); ok &&
+			peerNode.Valid() {
 			peerName = peerNode.GivenName()
 			if peerName == "" {
 				peerName = peerNode.Hostname()
 			}
+
 			peerDNS = s.nodeDNSName(peerNode)
 			if peerNode.User().Valid() {
 				peerUsername = peerNode.User().Name()
@@ -1871,8 +2195,11 @@ func (s *Service) listGrantsForAccountNode(acc *Account, filterNodeID uint64) ([
 		}
 
 		var peerAssist AssistDevice
+
 		peerPartnerID := ""
-		if err := s.db.Where("node_id = ?", peerNodeID).First(&peerAssist).Error; err == nil {
+
+		err := s.db.Where("node_id = ?", peerNodeID).First(&peerAssist).Error
+		if err == nil {
 			peerPartnerID = peerAssist.PartnerID
 		}
 

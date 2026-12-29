@@ -290,9 +290,11 @@ func (b *TelegramBot) handleMessage(ctx context.Context, msg *tgMessage) {
 		if b.createInviteCode != nil {
 			helpText += "/invite [次数] [小时数] — 生成 SyRemote 账号注册邀请码（默认 1 次，0 小时不过期）\n"
 		}
+
 		if b.resetPassword != nil {
 			helpText += "/resetpwd <用户名> — 重置账号为临时密码（首次登录必须修改）\n"
 		}
+
 		helpText += "/quota — 查看当前 24 小时剩余签发额度\n" +
 			"/help — 显示此帮助\n\n" +
 			fmt.Sprintf("当前 User ID: %d", userID)
@@ -537,7 +539,11 @@ func (b *TelegramBot) sanitizeError(err error) string {
 }
 
 //nolint:gosmopolitan // Intentional Chinese Telegram bot replies.
-func (b *TelegramBot) handleInviteCommand(ctx context.Context, msg *tgMessage, requester string) {
+func (b *TelegramBot) handleInviteCommand(
+	ctx context.Context,
+	msg *tgMessage,
+	requester string,
+) {
 	chatID := msg.Chat.ID
 	if b.createInviteCode == nil {
 		b.reply(ctx, chatID, msg.MessageID, "当前未启用 SyRemote 账号注册邀请码功能。")
@@ -560,7 +566,12 @@ func (b *TelegramBot) handleInviteCommand(ctx context.Context, msg *tgMessage, r
 	inv, err := b.createInviteCode(ctx, "telegram:"+requester, maxUses, ttlHours)
 	if err != nil {
 		if errors.Is(err, ErrInviteCodeDisabled) {
-			b.reply(ctx, chatID, msg.MessageID, "当前未启用 SyRemote 账号注册功能（syremote.enabled），无法生成注册邀请码。")
+			b.reply(
+				ctx,
+				chatID,
+				msg.MessageID,
+				"当前未启用 SyRemote 账号注册功能（syremote.enabled），无法生成注册邀请码。",
+			)
 
 			return
 		}
@@ -615,13 +626,18 @@ func (b *TelegramBot) handleResetPasswordCommand(
 	res, err := b.resetPassword(ctx, target)
 	if err != nil {
 		if errors.Is(err, ErrResetPasswordDisabled) {
-			b.reply(ctx, chatID, msg.MessageID, "当前未启用 SyRemote 账号服务（syremote.enabled），无法重置密码。")
+			b.reply(
+				ctx,
+				chatID,
+				msg.MessageID,
+				"当前未启用 SyRemote 账号服务（syremote.enabled），无法重置密码。",
+			)
 
 			return
 		}
 
 		if errors.Is(err, ErrAccountNotFound) {
-			b.reply(ctx, chatID, msg.MessageID, fmt.Sprintf("未找到账号：%s", target))
+			b.reply(ctx, chatID, msg.MessageID, "未找到账号："+target)
 
 			return
 		}
