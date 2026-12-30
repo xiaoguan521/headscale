@@ -91,6 +91,8 @@ type Service struct {
 	grantsMu     sync.RWMutex
 	activeGrants [][2]types.NodeID
 	activeIDs    map[uint64]time.Time
+	planMu       sync.RWMutex
+	planByHSUser map[uint64]string
 }
 
 var (
@@ -152,7 +154,62 @@ func NewService(db *gorm.DB, backend Backend, opts Options) (*Service, error) {
 		return nil, err
 	}
 
+	// Warm account plan cache for DERP relay metering hot path.
+	if err := s.reloadPlanCache(); err != nil {
+		return nil, fmt.Errorf("loading syremote account plan cache: %w", err)
+	}
+
 	return s, nil
+}
+
+func (s *Service) reloadPlanCache() error {
+	var rows []Account
+	if err := s.db.Select("headscale_user_id", "plan").Find(&rows).Error; err != nil {
+		return err
+	}
+
+	next := make(map[uint64]string, len(rows))
+	for _, r := range rows {
+		p := strings.ToLower(strings.TrimSpace(r.Plan))
+		if p == "" {
+			p = "free"
+		}
+		next[uint64(r.HeadscaleUserID)] = p
+	}
+
+	s.planMu.Lock()
+	s.planByHSUser = next
+	s.planMu.Unlock()
+
+	return nil
+}
+
+func (s *Service) setCachedPlan(headscaleUserID uint, plan string) {
+	p := strings.ToLower(strings.TrimSpace(plan))
+	if p == "" {
+		p = "free"
+	}
+
+	s.planMu.Lock()
+	if s.planByHSUser == nil {
+		s.planByHSUser = make(map[uint64]string)
+	}
+	s.planByHSUser[uint64(headscaleUserID)] = p
+	s.planMu.Unlock()
+}
+
+// AccountIsMetered reports whether nodes owned by headscaleUserID are subject
+// to the DERP relay quota. Pro accounts are exempt; free accounts are metered.
+func (s *Service) AccountIsMetered(headscaleUserID uint64) (metered bool, decided bool) {
+	s.planMu.RLock()
+	plan, ok := s.planByHSUser[headscaleUserID]
+	s.planMu.RUnlock()
+
+	if !ok {
+		return false, false
+	}
+
+	return plan != "pro", true
 }
 
 // AutoMigrate creates or updates SyRemote's namespaced tables and enforces
@@ -604,6 +661,8 @@ func (s *Service) Register(req RegisterRequest) (*AuthResponse, error) {
 		return nil, err
 	}
 
+	s.setCachedPlan(acc.HeadscaleUserID, acc.Plan)
+
 	return s.issueAuthResponse(&acc)
 }
 
@@ -827,6 +886,8 @@ func (s *Service) BindExistingHeadscaleUser(
 			return nil, err
 		}
 	}
+
+	s.setCachedPlan(acc.HeadscaleUserID, acc.Plan)
 
 	info := s.accountInfo(&acc)
 

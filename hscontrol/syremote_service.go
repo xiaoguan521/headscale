@@ -149,6 +149,9 @@ func (h *Headscale) initSyRemote() error {
 	h.syremoteSvc = svc
 	h.syremoteHandler = syremote.NewHandler(svc)
 	h.state.SetAssistGrantProvider(svc.ActiveGrantPairs)
+	if h.relayQuota != nil {
+		h.relayQuota.SetAccountMeteringPolicy(svc.AccountIsMetered)
+	}
 
 	log.Info().
 		Bool("require_invite_code", cfg.RequireInviteCode).

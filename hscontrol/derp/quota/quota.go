@@ -35,6 +35,7 @@ var (
 // never the client's requested tags. ID must survive a NodePublic key rotation.
 type Node struct {
 	ID         uint64
+	UserID     uint64
 	Tags       []string
 	Authorized bool
 }
@@ -76,12 +77,21 @@ type Status struct {
 // before forwarding. One manager must own a ledger; this is not a distributed
 // quota across multiple Headscale/DERP processes.
 type Manager struct {
-	mu        sync.Mutex
-	db        *sql.DB
-	opts      Options
-	directory Directory
-	lastError time.Time
-	logError  func(error)
+	mu          sync.Mutex
+	db          *sql.DB
+	opts        Options
+	directory   Directory
+	planMetered func(userID uint64) (metered bool, decided bool)
+	lastError   time.Time
+	logError    func(error)
+}
+
+// SetAccountMeteringPolicy registers an optional control-plane callback that
+// decides whether a non-tagged user node is metered based on account plan.
+func (m *Manager) SetAccountMeteringPolicy(fn func(userID uint64) (metered bool, decided bool)) {
+	m.mu.Lock()
+	m.planMetered = fn
+	m.mu.Unlock()
 }
 
 // Open creates a private ledger (its directory must be persisted in Docker).
@@ -176,10 +186,20 @@ func (m *Manager) Metered(n Node) bool {
 		return false
 	}
 
-	return slices.Contains(m.opts.NodeIDs, n.ID) ||
+	if slices.Contains(m.opts.NodeIDs, n.ID) ||
 		slices.ContainsFunc(n.Tags, func(tag string) bool {
 			return slices.Contains(m.opts.Tags, tag)
-		})
+		}) {
+		return true
+	}
+
+	if m.planMetered != nil && n.UserID > 0 {
+		if metered, decided := m.planMetered(n.UserID); decided {
+			return metered
+		}
+	}
+
+	return false
 }
 
 type queryer interface {

@@ -14,8 +14,14 @@ import (
 )
 
 func quotaNode(n types.NodeView) quota.Node {
+	var userID uint64
+	if !n.IsTagged() {
+		userID = uint64(n.TypedUserID())
+	}
+
 	return quota.Node{
 		ID:         n.ID().Uint64(),
+		UserID:     userID,
 		Tags:       n.Tags().AsSlice(),
 		Authorized: n.Approved() && !n.IsExpired(),
 	}

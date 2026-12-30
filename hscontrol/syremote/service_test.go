@@ -1458,4 +1458,15 @@ func TestInviteCodePlanAssignment(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, "free", freeAuth.Account.Plan)
+
+	metered, decided := svc.AccountIsMetered(uint64(proAuth.Account.HeadscaleUserID))
+	require.True(t, decided)
+	require.False(t, metered)
+
+	metered, decided = svc.AccountIsMetered(uint64(freeAuth.Account.HeadscaleUserID))
+	require.True(t, decided)
+	require.True(t, metered)
+
+	_, decided = svc.AccountIsMetered(999999)
+	require.False(t, decided)
 }
