@@ -290,7 +290,9 @@ func (b *TelegramBot) handleMessage(ctx context.Context, msg *tgMessage) {
 			"可用命令：\n" +
 			"/key [设备名] — 生成一个一次性短期入网链接（可粘贴到 SyRemote）\n"
 		if b.createInviteCode != nil {
-			helpText += "/invite [次数] [小时数] [pro|free] — 生成 SyRemote 账号注册邀请码（默认 1 次，0 小时不过期，free）\n"
+			helpText += "/invite_free [次数] [小时数] — 生成普通版（free）账号注册邀请码（默认 1 次，0 小时不过期）\n"
+			helpText += "/invite_pro [次数] [小时数] — 生成 Pro 专业版账号注册邀请码（默认 1 次，0 小时不过期）\n"
+			helpText += "/invite [次数] [小时数] [pro|free] — 通用邀请码命令\n"
 		}
 
 		if b.resetPassword != nil {
@@ -303,7 +305,13 @@ func (b *TelegramBot) handleMessage(ctx context.Context, msg *tgMessage) {
 		b.reply(ctx, chatID, msg.MessageID, helpText)
 
 	case "/invite":
-		b.handleInviteCommand(ctx, msg, requester)
+		b.handleInviteCommand(ctx, msg, requester, "")
+
+	case "/invite_free":
+		b.handleInviteCommand(ctx, msg, requester, "free")
+
+	case "/invite_pro":
+		b.handleInviteCommand(ctx, msg, requester, "pro")
 
 	case "/resetpwd", "/resetpw":
 		b.handleResetPasswordCommand(ctx, msg, arg, requester)
@@ -545,6 +553,7 @@ func (b *TelegramBot) handleInviteCommand(
 	ctx context.Context,
 	msg *tgMessage,
 	requester string,
+	forcedPlan string,
 ) {
 	chatID := msg.Chat.ID
 	if b.createInviteCode == nil {
@@ -553,13 +562,19 @@ func (b *TelegramBot) handleInviteCommand(
 		return
 	}
 
-	maxUses, ttlHours, plan, ok := parseInviteArgs(msg.Text)
+	maxUses, ttlHours, plan, ok := parseInviteArgsForPlan(msg.Text, forcedPlan)
 	if !ok {
+		usage := "参数格式无效。\n用法：/invite [次数] [小时数] [pro|free]\n示例：/invite（1次普通版）、/invite pro（1次Pro版）、/invite 3 24 pro（3次，24小时，Pro版）"
+		if forcedPlan == "pro" {
+			usage = "参数格式无效。\n用法：/invite_pro [次数] [小时数]\n示例：/invite_pro（1次不过期）、/invite_pro 3 24（3次，24小时有效）"
+		} else if forcedPlan == "free" {
+			usage = "参数格式无效。\n用法：/invite_free [次数] [小时数]\n示例：/invite_free（1次不过期）、/invite_free 3 24（3次，24小时有效）"
+		}
 		b.reply(
 			ctx,
 			chatID,
 			msg.MessageID,
-			"参数格式无效。\n用法：/invite [次数] [小时数] [pro|free]\n示例：/invite（1次普通版）、/invite pro（1次Pro版）、/invite 3 24 pro（3次，24小时，Pro版）",
+			usage,
 		)
 
 		return
@@ -670,6 +685,10 @@ func (b *TelegramBot) handleResetPasswordCommand(
 }
 
 func parseInviteArgs(text string) (int, int, string, bool) {
+	return parseInviteArgsForPlan(text, "")
+}
+
+func parseInviteArgsForPlan(text string, forcedPlan string) (int, int, string, bool) {
 	fields := strings.Fields(strings.TrimSpace(text))
 	if len(fields) > 4 {
 		return 0, 0, "", false
@@ -680,16 +699,23 @@ func parseInviteArgs(text string) (int, int, string, bool) {
 	plan := "free"
 
 	args := fields[1:]
-	if len(args) > 0 {
-		last := strings.ToLower(args[len(args)-1])
-		if last == "pro" || last == "free" {
-			plan = last
-			args = args[:len(args)-1]
+	if forcedPlan == "pro" || forcedPlan == "free" {
+		plan = forcedPlan
+		if len(args) > 2 {
+			return 0, 0, "", false
 		}
-	}
+	} else {
+		if len(args) > 0 {
+			last := strings.ToLower(args[len(args)-1])
+			if last == "pro" || last == "free" {
+				plan = last
+				args = args[:len(args)-1]
+			}
+		}
 
-	if len(args) > 2 {
-		return 0, 0, "", false
+		if len(args) > 2 {
+			return 0, 0, "", false
+		}
 	}
 
 	if len(args) >= 1 {

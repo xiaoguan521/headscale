@@ -351,17 +351,41 @@ func TestTelegramInviteCommand(t *testing.T) {
 		Text:      "/help",
 	})
 
+	// Dedicated /invite_pro and /invite_free commands force the plan cleanly.
+	bot.handleMessage(t.Context(), &tgMessage{
+		MessageID: 5,
+		From:      &tgUser{ID: 12345, Username: "owner"},
+		Chat:      tgChat{ID: 12345, Type: "private"},
+		Text:      "/invite_pro 2 12",
+	})
+	assert.Equal(t, 2, gotUses)
+	assert.Equal(t, 12, gotTTL)
+	assert.Equal(t, "pro", gotPlan)
+
+	bot.handleMessage(t.Context(), &tgMessage{
+		MessageID: 6,
+		From:      &tgUser{ID: 12345, Username: "owner"},
+		Chat:      tgChat{ID: 12345, Type: "private"},
+		Text:      "/invite_free",
+	})
+	assert.Equal(t, 1, gotUses)
+	assert.Equal(t, 0, gotTTL)
+	assert.Equal(t, "free", gotPlan)
+
 	mu.Lock()
 	defer mu.Unlock()
 
-	require.Len(t, sent, 4)
+	require.Len(t, sent, 6)
 	require.Contains(t, sent[0].Text, "未授权访问")
 	require.Contains(t, sent[1].Text, "参数格式无效")
 	require.Contains(t, sent[2].Text, "SYR-TEST-1234")
 	require.Contains(t, sent[2].Text, "Pro 专业版")
 	require.Contains(t, sent[2].Text, "可用次数：3 次")
 	require.Contains(t, sent[2].Text, "2026-12-30 12:00:00 UTC")
-	require.Contains(t, sent[3].Text, "/invite [次数] [小时数] [pro|free]")
+	require.Contains(t, sent[3].Text, "/invite_free [次数] [小时数]")
+	require.Contains(t, sent[3].Text, "/invite_pro [次数] [小时数]")
+	require.Contains(t, sent[4].Text, "Pro 专业版")
+	require.Contains(t, sent[5].Text, "普通版 (free)")
 }
 
 func TestParseInviteArgs(t *testing.T) {
