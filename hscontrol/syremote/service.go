@@ -359,8 +359,9 @@ type BindAccountRequest struct {
 }
 
 type CreateInviteCodeRequest struct {
-	MaxUses  int `json:"maxUses"`
-	TTLHours int `json:"ttlHours"`
+	MaxUses  int    `json:"maxUses"`
+	TTLHours int    `json:"ttlHours"`
+	Plan     string `json:"plan"`
 }
 
 type EnrollResponse struct {
@@ -384,6 +385,7 @@ type DeviceInfo struct {
 	DNSName           string             `json:"dnsName"`
 	NodeKey           string             `json:"nodeKey"`
 	Online            bool               `json:"online"`
+	ExitNodeOption    bool               `json:"exitNodeOption,omitempty"`
 	LastSeen          *time.Time         `json:"lastSeen,omitempty"`
 	PartnerID         string             `json:"partnerId,omitempty"`
 	AssistEnabled     bool               `json:"assistEnabled"`
@@ -562,12 +564,19 @@ func (s *Service) Register(req RegisterRequest) (*AuthResponse, error) {
 		return nil, fmt.Errorf("creating tailnet user: %w", err)
 	}
 
+	accountPlan := s.opts.DefaultPlan
+	if inviteRow != nil {
+		if p := strings.ToLower(strings.TrimSpace(inviteRow.Plan)); p == "pro" || p == "free" {
+			accountPlan = p
+		}
+	}
+
 	acc := Account{
 		Username:        username,
 		DisplayName:     displayName,
 		PasswordHash:    passHash,
 		HeadscaleUserID: hsUser.ID,
-		Plan:            s.opts.DefaultPlan,
+		Plan:            accountPlan,
 		IsAdmin:         false,
 	}
 
@@ -845,10 +854,16 @@ func (s *Service) CreateInviteCode(
 		exp = &t
 	}
 
+	plan := strings.ToLower(strings.TrimSpace(req.Plan))
+	if plan != "pro" && plan != "free" {
+		plan = "free"
+	}
+
 	row := InviteCode{
 		Code:      code,
 		CreatedBy: createdBy,
 		MaxUses:   maxUses,
+		Plan:      plan,
 		ExpiresAt: exp,
 	}
 
@@ -2268,14 +2283,23 @@ func (s *Service) nodeToDeviceInfo(n types.NodeView, assist AssistDevice) Device
 		osName = hi.OS()
 	}
 
+	exitNodeOption := false
+	for _, r := range n.ApprovedRoutes().AsSlice() {
+		if r.Bits() == 0 {
+			exitNodeOption = true
+			break
+		}
+	}
+
 	return DeviceInfo{
-		OS:            osName,
-		ID:            uint64(n.ID()),
-		Hostname:      n.Hostname(),
-		GivenName:     n.GivenName(),
-		DNSName:       s.nodeDNSName(n),
-		NodeKey:       n.NodeKey().String(),
-		Online:        online,
+		OS:             osName,
+		ID:             uint64(n.ID()),
+		Hostname:       n.Hostname(),
+		GivenName:      n.GivenName(),
+		DNSName:        s.nodeDNSName(n),
+		NodeKey:        n.NodeKey().String(),
+		Online:         online,
+		ExitNodeOption: exitNodeOption,
 		LastSeen:      lastSeen,
 		PartnerID:     assist.PartnerID,
 		AssistEnabled: assist.AssistEnabled,

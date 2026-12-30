@@ -1421,3 +1421,41 @@ func TestDeviceLabelPreservesNodeAndBinding(t *testing.T) {
 	old.DisplayName = label
 	require.Equal(t, old, devices[0])
 }
+
+func TestInviteCodePlanAssignment(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
+	svc, _ := openTestService(t, true, &now)
+
+	proInv, err := svc.CreateInviteCode("admin", CreateInviteCodeRequest{
+		MaxUses:  1,
+		TTLHours: 24,
+		Plan:     "PRO",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "pro", proInv.Plan)
+
+	freeInv, err := svc.CreateInviteCode("admin", CreateInviteCodeRequest{
+		MaxUses: 1,
+		Plan:    "unknown",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "free", freeInv.Plan)
+
+	proAuth, err := svc.Register(RegisterRequest{
+		Username:   "prouser",
+		Password:   "password123",
+		InviteCode: proInv.Code,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "pro", proAuth.Account.Plan)
+
+	freeAuth, err := svc.Register(RegisterRequest{
+		Username:   "freeuser",
+		Password:   "password123",
+		InviteCode: freeInv.Code,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "free", freeAuth.Account.Plan)
+}

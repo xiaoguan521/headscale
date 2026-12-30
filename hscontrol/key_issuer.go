@@ -183,6 +183,7 @@ func (h *Headscale) initKeyIssuer() error {
 				createdBy string,
 				maxUses int,
 				ttlHours int,
+				plan string,
 			) (keyissuer.InviteCodeResult, error) {
 				if h.syremoteSvc == nil {
 					return keyissuer.InviteCodeResult{}, keyissuer.ErrInviteCodeDisabled
@@ -193,6 +194,7 @@ func (h *Headscale) initKeyIssuer() error {
 					syremote.CreateInviteCodeRequest{
 						MaxUses:  maxUses,
 						TTLHours: ttlHours,
+						Plan:     plan,
 					},
 				)
 				if err != nil {
@@ -202,6 +204,7 @@ func (h *Headscale) initKeyIssuer() error {
 				return keyissuer.InviteCodeResult{
 					Code:      row.Code,
 					MaxUses:   row.MaxUses,
+					Plan:      row.Plan,
 					ExpiresAt: row.ExpiresAt,
 				}, nil
 			},

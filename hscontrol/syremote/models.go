@@ -26,6 +26,7 @@ type InviteCode struct {
 	CreatedBy string     `gorm:"size:64"                      json:"createdBy"`
 	MaxUses   int        `gorm:"not null;default:1"           json:"maxUses"`
 	UsedCount int        `gorm:"not null;default:0"           json:"usedCount"`
+	Plan      string     `gorm:"size:32;not null;default:'free'" json:"plan"`
 	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
 	RevokedAt *time.Time `json:"revokedAt,omitempty"`
 	CreatedAt time.Time  `json:"createdAt"`

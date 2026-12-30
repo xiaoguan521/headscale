@@ -35,6 +35,7 @@ var (
 type InviteCodeResult struct {
 	Code      string
 	MaxUses   int
+	Plan      string
 	ExpiresAt *time.Time
 }
 
@@ -50,6 +51,7 @@ type CreateInviteCodeFunc func(
 	createdBy string,
 	maxUses int,
 	ttlHours int,
+	plan string,
 ) (InviteCodeResult, error)
 
 // ResetPasswordFunc resets a SyRemote account password to a temporary password
@@ -288,7 +290,7 @@ func (b *TelegramBot) handleMessage(ctx context.Context, msg *tgMessage) {
 			"可用命令：\n" +
 			"/key [设备名] — 生成一个一次性短期入网链接（可粘贴到 SyRemote）\n"
 		if b.createInviteCode != nil {
-			helpText += "/invite [次数] [小时数] — 生成 SyRemote 账号注册邀请码（默认 1 次，0 小时不过期）\n"
+			helpText += "/invite [次数] [小时数] [pro|free] — 生成 SyRemote 账号注册邀请码（默认 1 次，0 小时不过期，free）\n"
 		}
 
 		if b.resetPassword != nil {
@@ -551,19 +553,19 @@ func (b *TelegramBot) handleInviteCommand(
 		return
 	}
 
-	maxUses, ttlHours, ok := parseInviteArgs(msg.Text)
+	maxUses, ttlHours, plan, ok := parseInviteArgs(msg.Text)
 	if !ok {
 		b.reply(
 			ctx,
 			chatID,
 			msg.MessageID,
-			"参数格式无效。\n用法：/invite [次数] [小时数]\n示例：/invite（1次不过期）、/invite 3 24（3次，24小时有效）",
+			"参数格式无效。\n用法：/invite [次数] [小时数] [pro|free]\n示例：/invite（1次普通版）、/invite pro（1次Pro版）、/invite 3 24 pro（3次，24小时，Pro版）",
 		)
 
 		return
 	}
 
-	inv, err := b.createInviteCode(ctx, "telegram:"+requester, maxUses, ttlHours)
+	inv, err := b.createInviteCode(ctx, "telegram:"+requester, maxUses, ttlHours, plan)
 	if err != nil {
 		if errors.Is(err, ErrInviteCodeDisabled) {
 			b.reply(
@@ -589,8 +591,14 @@ func (b *TelegramBot) handleInviteCommand(
 
 	var sb strings.Builder
 
+	planLabel := "普通版 (free)"
+	if strings.EqualFold(inv.Plan, "pro") || (inv.Plan == "" && plan == "pro") {
+		planLabel = "Pro 专业版 (pro)"
+	}
+
 	sb.WriteString("已生成 SyRemote 账号注册邀请码：\n\n")
 	fmt.Fprintf(&sb, "邀请码：%s\n", inv.Code)
+	fmt.Fprintf(&sb, "账户方案：%s\n", planLabel)
 	fmt.Fprintf(&sb, "可用次数：%d 次\n", inv.MaxUses)
 
 	if inv.ExpiresAt != nil {
@@ -661,34 +669,48 @@ func (b *TelegramBot) handleResetPasswordCommand(
 	b.reply(ctx, chatID, msg.MessageID, reply)
 }
 
-func parseInviteArgs(text string) (int, int, bool) {
+func parseInviteArgs(text string) (int, int, string, bool) {
 	fields := strings.Fields(strings.TrimSpace(text))
-	if len(fields) > 3 {
-		return 0, 0, false
+	if len(fields) > 4 {
+		return 0, 0, "", false
 	}
 
 	maxUses := 1
 	ttlHours := 0
+	plan := "free"
 
-	if len(fields) >= 2 {
-		n, err := strconv.Atoi(fields[1])
+	args := fields[1:]
+	if len(args) > 0 {
+		last := strings.ToLower(args[len(args)-1])
+		if last == "pro" || last == "free" {
+			plan = last
+			args = args[:len(args)-1]
+		}
+	}
+
+	if len(args) > 2 {
+		return 0, 0, "", false
+	}
+
+	if len(args) >= 1 {
+		n, err := strconv.Atoi(args[0])
 		if err != nil || n < 1 {
-			return 0, 0, false
+			return 0, 0, "", false
 		}
 
 		maxUses = n
 	}
 
-	if len(fields) >= 3 {
-		n, err := strconv.Atoi(fields[2])
+	if len(args) >= 2 {
+		n, err := strconv.Atoi(args[1])
 		if err != nil || n < 0 {
-			return 0, 0, false
+			return 0, 0, "", false
 		}
 
 		ttlHours = n
 	}
 
-	return maxUses, ttlHours, true
+	return maxUses, ttlHours, plan, true
 }
 
 func parseTelegramCommand(text string) (string, string) {

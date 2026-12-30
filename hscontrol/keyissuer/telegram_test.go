@@ -290,6 +290,7 @@ func TestTelegramInviteCommand(t *testing.T) {
 	var (
 		gotBy           string
 		gotUses, gotTTL int
+		gotPlan         string
 	)
 
 	bot := NewTelegramBot(nil, TelegramConfig{
@@ -297,14 +298,16 @@ func TestTelegramInviteCommand(t *testing.T) {
 		RelayToken:     rand.Text() + rand.Text(),
 		AllowedUserIDs: []int64{12345},
 		HTTPClient:     server.Client(),
-		CreateInviteCode: func(_ context.Context, createdBy string, maxUses, ttlHours int) (InviteCodeResult, error) {
+		CreateInviteCode: func(_ context.Context, createdBy string, maxUses, ttlHours int, plan string) (InviteCodeResult, error) {
 			gotBy = createdBy
 			gotUses = maxUses
 			gotTTL = ttlHours
+			gotPlan = plan
 
 			return InviteCodeResult{
 				Code:      "SYR-TEST-1234",
 				MaxUses:   maxUses,
+				Plan:      plan,
 				ExpiresAt: &exp,
 			}, nil
 		},
@@ -333,11 +336,12 @@ func TestTelegramInviteCommand(t *testing.T) {
 		MessageID: 3,
 		From:      &tgUser{ID: 12345, Username: "owner"},
 		Chat:      tgChat{ID: 12345, Type: "private"},
-		Text:      "/invite 3 24",
+		Text:      "/invite 3 24 pro",
 	})
 	assert.Equal(t, "telegram:12345", gotBy)
 	assert.Equal(t, 3, gotUses)
 	assert.Equal(t, 24, gotTTL)
+	assert.Equal(t, "pro", gotPlan)
 
 	// Help text includes /invite when configured.
 	bot.handleMessage(t.Context(), &tgMessage{
@@ -354,34 +358,46 @@ func TestTelegramInviteCommand(t *testing.T) {
 	require.Contains(t, sent[0].Text, "未授权访问")
 	require.Contains(t, sent[1].Text, "参数格式无效")
 	require.Contains(t, sent[2].Text, "SYR-TEST-1234")
+	require.Contains(t, sent[2].Text, "Pro 专业版")
 	require.Contains(t, sent[2].Text, "可用次数：3 次")
 	require.Contains(t, sent[2].Text, "2026-12-30 12:00:00 UTC")
-	require.Contains(t, sent[3].Text, "/invite [次数] [小时数]")
+	require.Contains(t, sent[3].Text, "/invite [次数] [小时数] [pro|free]")
 }
 
 func TestParseInviteArgs(t *testing.T) {
 	t.Parallel()
 
-	uses, ttl, ok := parseInviteArgs("/invite")
+	uses, ttl, plan, ok := parseInviteArgs("/invite")
 	require.True(t, ok)
 	require.Equal(t, 1, uses)
 	require.Equal(t, 0, ttl)
+	require.Equal(t, "free", plan)
 
-	uses, ttl, ok = parseInviteArgs("/invite 5")
+	uses, ttl, plan, ok = parseInviteArgs("/invite pro")
+	require.True(t, ok)
+	require.Equal(t, 1, uses)
+	require.Equal(t, 0, ttl)
+	require.Equal(t, "pro", plan)
+
+	uses, ttl, plan, ok = parseInviteArgs("/invite 5")
 	require.True(t, ok)
 	require.Equal(t, 5, uses)
 	require.Equal(t, 0, ttl)
+	require.Equal(t, "free", plan)
 
-	uses, ttl, ok = parseInviteArgs("/invite 5 48")
+	uses, ttl, plan, ok = parseInviteArgs("/invite 5 48 pro")
 	require.True(t, ok)
 	require.Equal(t, 5, uses)
 	require.Equal(t, 48, ttl)
+	require.Equal(t, "pro", plan)
 
-	_, _, ok = parseInviteArgs("/invite abc")
+	_, _, _, ok = parseInviteArgs("/invite abc")
 	require.False(t, ok)
-	_, _, ok = parseInviteArgs("/invite 1 -2")
+	_, _, _, ok = parseInviteArgs("/invite 1 -2")
 	require.False(t, ok)
-	_, _, ok = parseInviteArgs("/invite 1 2 3")
+	_, _, _, ok = parseInviteArgs("/invite 1 2 3")
+	require.False(t, ok)
+	_, _, _, ok = parseInviteArgs("/invite 1 2 3 pro")
 	require.False(t, ok)
 }
 
