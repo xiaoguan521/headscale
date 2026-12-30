@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -126,23 +127,6 @@ func (f *fakeBackend) GetNodeByID(id types.NodeID) (types.NodeView, bool) {
 	}
 
 	return n.View(), true
-}
-
-func (f *fakeBackend) RenameNode(
-	id types.NodeID,
-	newName string,
-) (types.NodeView, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	n, ok := f.nodes[id]
-	if !ok {
-		return types.NodeView{}, gorm.ErrRecordNotFound
-	}
-
-	n.GivenName = newName
-
-	return n.View(), nil
 }
 
 func (f *fakeBackend) DeleteNode(node types.NodeView) error {
@@ -1176,7 +1160,7 @@ func TestDeviceManagementUsesDisplayedBinding(t *testing.T) {
 	send := func(method string, want DeviceExpectation) int {
 		body := map[string]any{"binding": want}
 		if method == http.MethodPatch {
-			body["name"] = "newname"
+			body["displayName"] = "newname"
 		}
 
 		raw, e := json.Marshal(body)
@@ -1209,7 +1193,11 @@ func TestDeviceManagementUsesDisplayedBinding(t *testing.T) {
 	}
 
 	require.Equal(t, http.StatusOK, send(http.MethodPatch, current))
-	require.Equal(t, "newname", node.GivenName)
+	require.Equal(t, "desk", node.GivenName)
+
+	list, err = svc.ListDevices(acc)
+	require.NoError(t, err)
+	require.Equal(t, "newname", list[0].DisplayName)
 	require.Equal(t, http.StatusOK, send(http.MethodDelete, current))
 }
 
@@ -1386,4 +1374,50 @@ func TestResetPasswordAndForcedChange(t *testing.T) {
 	okRec := httptest.NewRecorder()
 	handler.ServeHTTP(okRec, okReq)
 	require.Equal(t, http.StatusOK, okRec.Code)
+}
+
+func TestDeviceLabelPreservesNodeAndBinding(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+	svc, backend := openTestService(t, false, &now)
+	auth, err := svc.Register(
+		RegisterRequest{Username: "owner", Password: "test-password"},
+	)
+	require.NoError(t, err)
+	acc, err := svc.AuthenticateToken(auth.Token)
+	require.NoError(t, err)
+
+	node := backend.addNode(acc.HeadscaleUserID, "office-pc-2", "100.64.0.13")
+	devices, err := svc.ListDevices(acc)
+	require.NoError(t, err)
+	require.Len(t, devices, 1)
+	old := devices[0]
+	want := DeviceExpectation{
+		DeviceID:   old.DeviceID,
+		Generation: old.BindingGeneration,
+		NodeKey:    old.NodeKey,
+	}
+
+	for _, invalid := range []string{" ", "pc\nother", strings.Repeat("a", 64)} {
+		_, err = svc.RenameDevice(acc, uint64(node.ID), invalid, want)
+		require.Error(t, err)
+	}
+
+	const label = "\u529e\u516c PC"
+
+	updated, err := svc.RenameDevice(acc, uint64(node.ID), label, want)
+	require.NoError(t, err)
+	require.Equal(t, old.DNSName, updated.DNSName)
+	require.Equal(t, old.GivenName, node.GivenName)
+
+	stale := want
+	stale.Generation++
+	_, err = svc.RenameDevice(acc, uint64(node.ID), "other", stale)
+	require.Error(t, err)
+	devices, err = svc.ListDevices(acc)
+	require.NoError(t, err)
+
+	old.DisplayName = label
+	require.Equal(t, old, devices[0])
 }

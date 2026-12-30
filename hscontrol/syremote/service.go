@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/juanfont/headscale/hscontrol/derp/quota"
 	"github.com/juanfont/headscale/hscontrol/types"
@@ -51,7 +53,6 @@ type Backend interface {
 	GetUserByName(name string) (*types.User, error)
 	ListNodesByUser(id types.UserID) views.Slice[types.NodeView]
 	GetNodeByID(id types.NodeID) (types.NodeView, bool)
-	RenameNode(id types.NodeID, newName string) (types.NodeView, error)
 	DeleteNode(node types.NodeView) error
 	CreatePreAuthKey(
 		userID types.UserID,
@@ -376,6 +377,8 @@ type DeviceInfo struct {
 	ID                uint64             `json:"id"`
 	DeviceID          string             `json:"deviceId,omitempty"`
 	BindingGeneration uint64             `json:"bindingGeneration,omitempty"`
+	DisplayName       string             `json:"displayName"`
+	OS                string             `json:"os,omitempty"`
 	Hostname          string             `json:"hostname"`
 	GivenName         string             `json:"givenName"`
 	DNSName           string             `json:"dnsName"`
@@ -939,7 +942,7 @@ func (s *Service) ListDevices(acc *Account) ([]DeviceInfo, error) {
 		}
 	}
 
-	bindingMap, skipBindNodeIDs, removing := s.directoryBindings(acc, nodeIDs)
+	bindingMap, skipBindNodeIDs, removing, names := s.directoryBindings(acc, nodeIDs)
 
 	out := make([]DeviceInfo, 0, nodes.Len())
 	for _, n := range nodes.All() {
@@ -973,6 +976,7 @@ func (s *Service) ListDevices(acc *Account) ([]DeviceInfo, error) {
 				} else {
 					info.DeviceID = b.DeviceID
 					info.BindingGeneration = b.Generation
+					info.DisplayName = names[b.DeviceID]
 				}
 			} else if !skipBindNodeIDs[nid] {
 				binding, err := s.ensureProductBinding(
@@ -984,6 +988,7 @@ func (s *Service) ListDevices(acc *Account) ([]DeviceInfo, error) {
 					binding != nil {
 					info.DeviceID = binding.DeviceID
 					info.BindingGeneration = binding.Generation
+					info.DisplayName = info.GivenName
 				}
 			}
 		}
@@ -998,7 +1003,8 @@ func (s *Service) ListDevices(acc *Account) ([]DeviceInfo, error) {
 func (s *Service) directoryBindings(
 	acc *Account,
 	nodeIDs []uint64,
-) (map[uint64]DeviceNodeBinding, map[uint64]bool, map[uint64]bool) {
+) (map[uint64]DeviceNodeBinding, map[uint64]bool, map[uint64]bool, map[string]string) {
+	names := make(map[string]string)
 	bindingMap := make(map[uint64]DeviceNodeBinding, len(nodeIDs))
 	skipBindNodeIDs := make(map[uint64]bool)
 	removing := make(map[uint64]bool)
@@ -1065,15 +1071,14 @@ func (s *Service) directoryBindings(
 						skipBindNodeIDs[nid] = true
 					}
 				} else {
-					validProd := make(map[string]bool, len(prods))
 					for _, p := range prods {
 						if p.AccountID == acc.ID && p.RemovedAt == nil {
-							validProd[p.ID] = true
+							names[p.ID] = p.DisplayName
 						}
 					}
 
 					for nid, b := range bindingMap {
-						if !validProd[b.DeviceID] {
+						if _, valid := names[b.DeviceID]; !valid {
 							// A05: Conflict, removed, or missing product row — never fall back to ensureProductBinding.
 							delete(bindingMap, nid)
 							skipBindNodeIDs[nid] = true
@@ -1084,7 +1089,7 @@ func (s *Service) directoryBindings(
 		}
 	}
 
-	return bindingMap, skipBindNodeIDs, removing
+	return bindingMap, skipBindNodeIDs, removing, names
 }
 
 // ensureProductBinding returns the active binding for a user-owned, non-tagged
@@ -1290,24 +1295,30 @@ func (s *Service) RenameDevice(
 	}
 
 	trimmed := strings.TrimSpace(newName)
-	if trimmed == "" {
+	if trimmed == "" || utf8.RuneCountInString(trimmed) > 63 ||
+		strings.IndexFunc(trimmed, unicode.IsControl) >= 0 {
 		return nil, apiErr(http.StatusBadRequest, "INVALID_NAME", msgDeviceNameRequired)
 	}
 
-	updated, err := s.backend.RenameNode(node.ID(), trimmed)
-	if err != nil {
-		return nil, apiErr(
-			http.StatusBadRequest,
-			"RENAME_FAILED",
-			msgRenameFailed+err.Error(),
-		)
+	// Product labels must not change the MagicDNS name used for TLS and Serve.
+	result := s.db.Model(&ProductDevice{}).
+		Where("id = ? AND account_id = ? AND removed_at IS NULL", want.DeviceID, acc.ID).
+		Update("display_name", trimmed)
+	if result.Error != nil {
+		return nil, fmt.Errorf("saving device display name: %w", result.Error)
+	}
+
+	if result.RowsAffected != 1 {
+		return nil, bindingConflict()
 	}
 
 	var assist AssistDevice
 
-	_ = s.db.Where("node_id = ?", uint64(updated.ID())).First(&assist).Error
-
-	info := s.nodeToDeviceInfo(updated, assist)
+	_ = s.db.Where("node_id = ?", nodeID).First(&assist).Error
+	info := s.nodeToDeviceInfo(node, assist)
+	info.DisplayName = trimmed
+	info.DeviceID = want.DeviceID
+	info.BindingGeneration = want.Generation
 
 	return &info, nil
 }
@@ -2252,7 +2263,13 @@ func (s *Service) nodeToDeviceInfo(n types.NodeView, assist AssistDevice) Device
 		lastSeen = &t
 	}
 
+	var osName string
+	if hi := n.Hostinfo(); hi.Valid() {
+		osName = hi.OS()
+	}
+
 	return DeviceInfo{
+		OS:            osName,
 		ID:            uint64(n.ID()),
 		Hostname:      n.Hostname(),
 		GivenName:     n.GivenName(),

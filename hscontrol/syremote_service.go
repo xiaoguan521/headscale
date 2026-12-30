@@ -51,22 +51,6 @@ func (b stateSyRemoteBackend) GetNodeByID(id types.NodeID) (types.NodeView, bool
 	return b.h.state.GetNodeByID(id)
 }
 
-func (b stateSyRemoteBackend) RenameNode(
-	id types.NodeID,
-	newName string,
-) (types.NodeView, error) {
-	node, c, err := b.h.state.RenameNode(id, newName)
-	if err != nil {
-		return types.NodeView{}, err
-	}
-
-	if !c.IsEmpty() {
-		b.h.Change(c)
-	}
-
-	return node, nil
-}
-
 func (b stateSyRemoteBackend) DeleteNode(node types.NodeView) error {
 	changes, err := b.h.state.DeleteNode(node)
 	if len(changes) > 0 {

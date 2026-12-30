@@ -219,8 +219,9 @@ func (h *Handler) handleRenameDevice(
 	}
 
 	var req struct {
-		Name    string            `json:"name"`
-		Binding DeviceExpectation `json:"binding"`
+		Name        string            `json:"name"`
+		DisplayName string            `json:"displayName"`
+		Binding     DeviceExpectation `json:"binding"`
 	}
 
 	err = decodeJSON(w, r, &req)
@@ -230,7 +231,12 @@ func (h *Handler) handleRenameDevice(
 		return
 	}
 
-	dev, err := h.svc.RenameDevice(acc, nodeID, req.Name, req.Binding)
+	// New clients send only displayName, so a legacy server cannot rename DNS.
+	if req.DisplayName == "" {
+		req.DisplayName = req.Name
+	}
+
+	dev, err := h.svc.RenameDevice(acc, nodeID, req.DisplayName, req.Binding)
 	if err != nil {
 		writeError(w, err)
 
